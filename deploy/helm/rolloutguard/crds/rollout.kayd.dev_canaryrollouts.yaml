@@ -69,6 +69,14 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  inconclusiveLimit:
+                    description: |-
+                      InconclusiveLimit is the number of inconclusive analysis checks (for example, empty Prometheus
+                      vectors while a freshly started canary warms up) allowed before triggering automatic rollback.
+                      When omitted or 0, inconclusive evaluations are counted as failures against FailureLimit.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   templates:
                     description: Templates lists the MetricTemplate resources evaluated
                       at each step.
@@ -255,6 +263,11 @@ spec:
               failedChecks:
                 description: FailedChecks is the cumulative count of failed SLO analysis
                   checks in the current rollout cycle.
+                format: int32
+                type: integer
+              inconclusiveChecks:
+                description: InconclusiveChecks is the cumulative count of inconclusive
+                  SLO analysis checks in the current rollout cycle.
                 format: int32
                 type: integer
               lastAnalysisMessage:

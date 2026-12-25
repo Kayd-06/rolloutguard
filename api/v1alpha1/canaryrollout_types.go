@@ -110,6 +110,13 @@ type AnalysisSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	FailureLimit int32 `json:"failureLimit,omitempty"`
+
+	// InconclusiveLimit is the number of inconclusive analysis checks (for example, empty Prometheus
+	// vectors while a freshly started canary warms up) allowed before triggering automatic rollback.
+	// When omitted or 0, inconclusive evaluations are counted as failures against FailureLimit.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	InconclusiveLimit int32 `json:"inconclusiveLimit,omitempty"`
 }
 
 // CanaryRolloutSpec defines the desired state of CanaryRollout.
@@ -175,6 +182,10 @@ type CanaryRolloutStatus struct {
 	// FailedChecks is the cumulative count of failed SLO analysis checks in the current rollout cycle.
 	// +optional
 	FailedChecks int32 `json:"failedChecks,omitempty"`
+
+	// InconclusiveChecks is the cumulative count of inconclusive SLO analysis checks in the current rollout cycle.
+	// +optional
+	InconclusiveChecks int32 `json:"inconclusiveChecks,omitempty"`
 
 	// LastAnalysisMessage records a human-readable summary of the most recent SLO analysis evaluation.
 	// +optional

@@ -127,9 +127,15 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 		}
 	}
 
-	if obj.Spec.Analysis != nil && obj.Spec.Analysis.FailureLimit < 0 {
-		allErrs = append(allErrs, field.Invalid(specPath.Child("analysis", "failureLimit"),
-			obj.Spec.Analysis.FailureLimit, "failureLimit must be >= 1"))
+	if obj.Spec.Analysis != nil {
+		if obj.Spec.Analysis.FailureLimit < 0 {
+			allErrs = append(allErrs, field.Invalid(specPath.Child("analysis", "failureLimit"),
+				obj.Spec.Analysis.FailureLimit, "failureLimit must be >= 1"))
+		}
+		if obj.Spec.Analysis.InconclusiveLimit < 0 {
+			allErrs = append(allErrs, field.Invalid(specPath.Child("analysis", "inconclusiveLimit"),
+				obj.Spec.Analysis.InconclusiveLimit, "inconclusiveLimit must be >= 0"))
+		}
 	}
 
 	if v.Reader != nil && obj.Namespace != "" {

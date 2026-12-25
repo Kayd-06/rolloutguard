@@ -77,10 +77,10 @@ jobs:
         run: helm lint deploy/helm/rolloutguard --strict
       - name: Render Helm chart (default values)
         run: helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system > /dev/null
-      - name: Lint & render Helm chart (HA + webhooks + cert-manager + ServiceMonitor)
+      - name: Lint & render Helm chart (HA + webhooks + cert-manager + ServiceMonitor + Grafana dashboard)
         run: |
-          helm lint deploy/helm/rolloutguard --strict             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true
-          helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true > /dev/null
+          helm lint deploy/helm/rolloutguard --strict             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true             --set grafanaDashboard.enabled=true
+          helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true             --set grafanaDashboard.enabled=true > /dev/null
 
   docker:
     name: docker build

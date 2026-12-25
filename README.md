@@ -43,10 +43,18 @@ stateDiagram-v2
 helm upgrade --install rolloutguard deploy/helm/rolloutguard   --namespace rolloutguard-system   --create-namespace   --wait
 ```
 
-Enable HA leader election, admission webhooks (with `cert-manager`), and Prometheus Operator `ServiceMonitor`:
+Enable HA leader election, admission webhooks (with `cert-manager`), Prometheus Operator `ServiceMonitor`, and the auto-provisioned Grafana dashboard ConfigMap (`grafana_dashboard: "1"`):
 
 ```bash
-helm upgrade --install rolloutguard deploy/helm/rolloutguard   --namespace rolloutguard-system   --create-namespace   --set replicaCount=2   --set webhooks.enabled=true   --set webhooks.certManager.enabled=true   --set metrics.serviceMonitor.enabled=true   --wait
+helm upgrade --install rolloutguard deploy/helm/rolloutguard \
+  --namespace rolloutguard-system \
+  --create-namespace \
+  --set replicaCount=2 \
+  --set webhooks.enabled=true \
+  --set webhooks.certManager.enabled=true \
+  --set metrics.serviceMonitor.enabled=true \
+  --set grafanaDashboard.enabled=true \
+  --wait
 ```
 
 ### 2. Define a `MetricTemplate` and `CanaryRollout`
@@ -65,8 +73,15 @@ spec:
       sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}",status=~"5.."}[2m]))
       /
       clamp_min(sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}"}[2m])), 1)
+    # Optional: compare canary directly against live stable traffic
+    baselineQuery: |
+      sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.TargetDeployment}}",status=~"5.."}[2m]))
+      /
+      clamp_min(sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.TargetDeployment}}"}[2m])), 1)
   successCondition:
     maxValue: "0.01"
+    maxDelta: "0.005"   # canary - baseline <= 0.005
+    maxRatio: "1.5"     # canary <= baseline * 1.5
   interval: 15s
   failureLimit: 2
 ---
@@ -95,6 +110,7 @@ spec:
     templates:
       - name: http-error-rate
     failureLimit: 2
+    inconclusiveLimit: 3  # tolerate empty Prometheus vectors during canary warm-up before rolling back
 ```
 
 ### 3. Control Rollouts with `kubectl rolloutguard`
@@ -130,6 +146,8 @@ Measured with `go test -bench=. -benchmem -run=^$ ./internal/...` on `linux/amd6
 make manifests generate   # regenerate deepcopy, CRDs, RBAC, and webhook manifests
 make lint                 # run golangci-lint
 make test                 # run unit + real envtest integration tests with -race
+go test ./internal/analysis -run=^$ -fuzz=^Fuzz -fuzztime=10s
+go test ./internal/webhook/v1alpha1 -run=^$ -fuzz=^Fuzz -fuzztime=10s
 bash test/e2e/run-kind-e2e.sh  # run live kind e2e (Gateway API weights, Prometheus PromQL gating, crash recovery)
 ```
 

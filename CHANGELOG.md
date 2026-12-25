@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Canary vs. Baseline SLO Gates, Inconclusive Handling, Grafana Dashboard & Fuzzing (#7):**
+  - Added optional `spec.prometheus.baselineQuery` along with `spec.successCondition.maxDelta` and `spec.successCondition.maxRatio` to `MetricTemplate` for live canary-vs-stable relative SLO evaluation.
+  - Added optional `spec.analysis.inconclusiveLimit` and `status.inconclusiveChecks` to `CanaryRollout` so empty Prometheus vectors during canary warm-up retry as `Inconclusive` (recording `AnalysisInconclusive` events and `result="inconclusive"` metrics) up to the configured limit before rolling back with reason `inconclusive_limit`.
+  - Updated validating webhooks for `MetricTemplate` and `CanaryRollout` to enforce baseline query/bound pairing, positive `maxRatio`, and non-negative `inconclusiveLimit`.
+  - Added an opt-in Grafana dashboard ConfigMap (`grafanaDashboard.enabled`) to the Helm chart visualizing RolloutGuard's phase, step promotion, rollback, analysis rate, and evaluation latency metrics.
+  - Added 5 Go native `testing.F` fuzz targets covering PromQL template rendering, Prometheus response parsing, threshold/baseline evaluation, and `CanaryRollout`/`MetricTemplate` admission webhooks.
+
+### Fixed
+- Fixed Kubernetes Event message formatting in `CanaryRolloutReconciler.recordEvent` so literal `%` characters (e.g., `Shifted canary weight to 20% (step 1/4)`) are passed via `"%s"` rather than interpolated as format directives.
+
 - **Live Prometheus, Gateway API & Crash-Recovery `kind` E2E (#6):** the live `kind` e2e suite now installs the Gateway API `HTTPRoute` CRD and a real Prometheus that scrapes the demo-app pods and the RolloutGuard controller `/metrics`, drives real background HTTP traffic to the canary Service, gates rollouts with a PromQL `MetricTemplate` over `demo_http_requests_total`, verifies `HTTPRoute` backendRef weight shifts and `100/0` resets, deletes the controller pod mid-rollout to prove leader re-election and crash recovery from persisted status, verifies PromQL-triggered rollback of the fault-injecting `v3-bad` canary, checks controller metrics through Prometheus, and dumps richer diagnostics on failure. Added demo-app unit tests validating the Prometheus exposition format and fault-injection counters.
 - **Core Operator & CRDs (#1):** `CanaryRollout` and `MetricTemplate` CRDs (`rollout.kayd.dev/v1alpha1`), reconciliation state machine (`Initializing → Progressing → Analyzing → Promoting → Succeeded`, plus `RollingBack → Degraded`), replica-ratio traffic router, finalizer cleanup, distroless `Dockerfile`, Kubebuilder `Makefile`, `envtest` integration suite, and GitHub Actions CI.
 - **Gateway API & SLO Analysis (#2):** `GatewayAPIRouter` for `HTTPRoute` weighted traffic splitting with `HybridRouter` fallback, `TemplateAnalyzer` supporting Prometheus PromQL (with Go `text/template` variable rendering) and HTTP probes, `Status.LastAnalysisMessage`, `AnalysisPassed`/`AnalysisFailed` Events, custom Prometheus controller metrics, and Gateway API + SLO `envtest` tests.

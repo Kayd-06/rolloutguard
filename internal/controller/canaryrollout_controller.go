@@ -154,6 +154,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.CurrentStepIndex = 0
 		rollout.Status.CurrentWeight = 0
 		rollout.Status.FailedChecks = 0
+		rollout.Status.InconclusiveChecks = 0
 		rollout.Status.LastAnalysisMessage = ""
 		rollout.Status.StepStartedAt = nil
 		rollout.Status.CanaryImage = rollout.Spec.CanaryImage
@@ -375,6 +376,7 @@ func (r *CanaryRolloutReconciler) reconcileInitializing(
 	rollout.Status.CurrentStepIndex = 0
 	rollout.Status.CurrentWeight = 0
 	rollout.Status.FailedChecks = 0
+	rollout.Status.InconclusiveChecks = 0
 	rollout.Status.StepStartedAt = nil
 	rollout.Status.Phase = rolloutv1alpha1.PhaseProgressing
 	rollout.Status.ObservedGeneration = rollout.Generation
@@ -453,6 +455,33 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 	}
 
 	rollout.Status.LastAnalysisMessage = result.Message
+
+	if result.Inconclusive && InconclusiveLimitFor(rollout) > 0 {
+		rollout.Status.InconclusiveChecks++
+		incLimit := InconclusiveLimitFor(rollout)
+		rollout.Status.ObservedGeneration = rollout.Generation
+
+		r.recordEvent(rollout, corev1.EventTypeWarning, "AnalysisInconclusive",
+			fmt.Sprintf("SLO check inconclusive (%d/%d): %s", rollout.Status.InconclusiveChecks, incLimit, result.Message))
+
+		if rollout.Status.InconclusiveChecks >= incLimit {
+			rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
+			metrics.RecordRollback(rollout.Namespace, rollout.Name, "inconclusive_limit")
+			setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "RollbackTriggered",
+				fmt.Sprintf("Inconclusive limit reached (%d/%d): %s", rollout.Status.InconclusiveChecks, incLimit, result.Message))
+			r.recordEvent(rollout, corev1.EventTypeWarning, "RollbackTriggered",
+				fmt.Sprintf("Inconclusive limit reached (%d/%d); initiating automatic rollback", rollout.Status.InconclusiveChecks, incLimit))
+			if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+				return res, uerr
+			}
+			return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+		}
+
+		if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+			return res, uerr
+		}
+		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+	}
 
 	if !result.Passed {
 		rollout.Status.FailedChecks++
@@ -735,6 +764,14 @@ func FailureLimitFor(rollout *rolloutv1alpha1.CanaryRollout) int32 {
 	return 1
 }
 
+// InconclusiveLimitFor returns the configured inconclusive sample limit (0 when disabled).
+func InconclusiveLimitFor(rollout *rolloutv1alpha1.CanaryRollout) int32 {
+	if rollout != nil && rollout.Spec.Analysis != nil && rollout.Spec.Analysis.InconclusiveLimit > 0 {
+		return rollout.Spec.Analysis.InconclusiveLimit
+	}
+	return 0
+}
+
 func isPausablePhase(phase rolloutv1alpha1.RolloutPhase) bool {
 	switch phase {
 	case rolloutv1alpha1.PhaseInitializing, rolloutv1alpha1.PhaseProgressing, rolloutv1alpha1.PhaseAnalyzing:
@@ -842,7 +879,7 @@ func (r *CanaryRolloutReconciler) analysisInterval() time.Duration {
 
 func (r *CanaryRolloutReconciler) recordEvent(rollout *rolloutv1alpha1.CanaryRollout, eventType, reason, message string) {
 	if r.Recorder != nil {
-		r.Recorder.Eventf(rollout, nil, eventType, reason, "Reconcile", message)
+		r.Recorder.Eventf(rollout, nil, eventType, reason, "Reconcile", "%s", message)
 	}
 }
 
