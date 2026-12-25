@@ -53,6 +53,13 @@ const (
 	// RolloutLabelKey associates managed canary resources with their owning CanaryRollout.
 	RolloutLabelKey = "rollout.kayd.dev/rollout"
 
+	// PromoteAnnotation requests an immediate manual promotion ("step" or "full").
+	PromoteAnnotation = "rollout.kayd.dev/promote"
+	// PromoteModeStep advances immediately past the current step soak duration.
+	PromoteModeStep = "step"
+	// PromoteModeFull skips remaining steps and transitions directly to Promoting.
+	PromoteModeFull = "full"
+
 	// ConditionReady indicates the rollout has completed and promoted the canary.
 	ConditionReady = "Ready"
 	// ConditionProgressing indicates the rollout is actively shifting traffic or analyzing.
@@ -184,6 +191,11 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 	}
 
+	// Handle manual promotion annotation ("step" or "full") on active pre-promotion phases.
+	if mode := rollout.Annotations[PromoteAnnotation]; mode != "" {
+		return r.reconcileManualPromote(ctx, &rollout, mode)
+	}
+
 	// Handle paused state for active pre-promotion phases.
 	if rollout.Spec.Paused && isPausablePhase(rollout.Status.Phase) {
 		setCondition(&rollout, ConditionPaused, metav1.ConditionTrue, "RolloutPaused", "Rollout progression is paused")
@@ -192,7 +204,17 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		r.recordEvent(&rollout, corev1.EventTypeNormal, "RolloutPaused", "Rollout is paused at current step")
 		return r.updateStatus(ctx, &rollout)
 	}
-	setCondition(&rollout, ConditionPaused, metav1.ConditionFalse, "RolloutActive", "Rollout is not paused")
+	if meta.IsStatusConditionTrue(rollout.Status.Conditions, ConditionPaused) {
+		setCondition(&rollout, ConditionPaused, metav1.ConditionFalse, "RolloutResumed", "Rollout progression resumed")
+		setCondition(&rollout, ConditionProgressing, metav1.ConditionTrue, "RolloutResumed", "Rollout progression resumed")
+		rollout.Status.ObservedGeneration = rollout.Generation
+		r.recordEvent(&rollout, corev1.EventTypeNormal, "RolloutResumed", "Rollout resumed")
+		if res, err := r.updateStatus(ctx, &rollout); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
+	} else {
+		setCondition(&rollout, ConditionPaused, metav1.ConditionFalse, "RolloutActive", "Rollout is not paused")
+	}
 
 	switch rollout.Status.Phase {
 	case rolloutv1alpha1.PhaseInitializing:
@@ -214,6 +236,59 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 	}
+}
+
+func (r *CanaryRolloutReconciler) reconcileManualPromote(
+	ctx context.Context,
+	rollout *rolloutv1alpha1.CanaryRollout,
+	mode string,
+) (ctrl.Result, error) {
+	// Always consume the annotation and unpause if paused.
+	delete(rollout.Annotations, PromoteAnnotation)
+	if rollout.Spec.Paused {
+		rollout.Spec.Paused = false
+	}
+	if err := r.Update(ctx, rollout); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	if !isPausablePhase(rollout.Status.Phase) {
+		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+	}
+
+	switch mode {
+	case PromoteModeFull:
+		rollout.Status.Phase = rolloutv1alpha1.PhasePromoting
+		rollout.Status.StepStartedAt = nil
+		rollout.Status.ObservedGeneration = rollout.Generation
+		setCondition(rollout, ConditionPaused, metav1.ConditionFalse, "ManualPromote", "Unpaused for full promotion")
+		setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "ManualPromote", "Manual full promotion requested")
+		r.recordEvent(rollout, corev1.EventTypeNormal, "ManualPromote", "Manual full promotion requested; skipping remaining steps")
+	case PromoteModeStep:
+		setCondition(rollout, ConditionPaused, metav1.ConditionFalse, "ManualPromote", "Unpaused for step promotion")
+		if rollout.Status.Phase == rolloutv1alpha1.PhaseAnalyzing {
+			metrics.RecordStepPromotion(rollout.Namespace, rollout.Name)
+			rollout.Status.CurrentStepIndex++
+			rollout.Status.StepStartedAt = nil
+			if int(rollout.Status.CurrentStepIndex) >= len(rollout.Spec.Steps) {
+				rollout.Status.Phase = rolloutv1alpha1.PhasePromoting
+			} else {
+				rollout.Status.Phase = rolloutv1alpha1.PhaseProgressing
+			}
+		}
+		rollout.Status.ObservedGeneration = rollout.Generation
+		r.recordEvent(rollout, corev1.EventTypeNormal, "ManualPromote", "Manual step promotion requested; advancing to next step")
+	default:
+		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+	}
+
+	if res, err := r.updateStatus(ctx, rollout); err != nil || res.RequeueAfter > 0 {
+		return res, err
+	}
+	return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 }
 
 func (r *CanaryRolloutReconciler) reconcileDelete(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (ctrl.Result, error) {

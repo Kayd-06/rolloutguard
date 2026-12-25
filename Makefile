@@ -42,6 +42,14 @@ test: manifests generate fmt vet envtest ## Run unit and envtest integration tes
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager ./cmd/manager
 
+.PHONY: build-cli
+build-cli: fmt vet ## Build kubectl-rolloutguard CLI plugin binary.
+	go build -o bin/kubectl-rolloutguard ./cmd/kubectl-rolloutguard
+
+.PHONY: install-cli
+install-cli: ## Install kubectl-rolloutguard into GOPATH/bin for kubectl plugin discovery.
+	go install ./cmd/kubectl-rolloutguard
+
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
 	docker build -t $(IMG) .
