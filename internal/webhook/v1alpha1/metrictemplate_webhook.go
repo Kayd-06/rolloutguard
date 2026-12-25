@@ -139,6 +139,11 @@ func (v *MetricTemplateCustomValidator) validate(obj *rolloutv1alpha1.MetricTemp
 			[]string{string(rolloutv1alpha1.MetricProviderPrometheus), string(rolloutv1alpha1.MetricProviderHTTP)}))
 	}
 
+	hasBaseline := obj.Spec.Provider == rolloutv1alpha1.MetricProviderPrometheus &&
+		obj.Spec.Prometheus != nil &&
+		strings.TrimSpace(obj.Spec.Prometheus.BaselineQuery) != ""
+
+	var hasBaselineBound bool
 	if obj.Spec.SuccessCondition != nil {
 		condPath := specPath.Child("successCondition")
 		var minVal, maxVal float64
@@ -166,6 +171,35 @@ func (v *MetricTemplateCustomValidator) validate(obj *rolloutv1alpha1.MetricTemp
 			allErrs = append(allErrs, field.Invalid(condPath.Child("minValue"), *obj.Spec.SuccessCondition.MinValue,
 				fmt.Sprintf("minValue (%g) must be less than or equal to maxValue (%g)", minVal, maxVal)))
 		}
+		if obj.Spec.SuccessCondition.MaxDelta != nil {
+			hasBaselineBound = true
+			if _, err := parseFiniteFloat(*obj.Spec.SuccessCondition.MaxDelta); err != nil {
+				allErrs = append(allErrs, field.Invalid(condPath.Child("maxDelta"), *obj.Spec.SuccessCondition.MaxDelta, err.Error()))
+			}
+			if !hasBaseline {
+				allErrs = append(allErrs, field.Invalid(condPath.Child("maxDelta"), *obj.Spec.SuccessCondition.MaxDelta,
+					"maxDelta requires provider=prometheus with prometheus.baselineQuery set"))
+			}
+		}
+		if obj.Spec.SuccessCondition.MaxRatio != nil {
+			hasBaselineBound = true
+			parsed, err := parseFiniteFloat(*obj.Spec.SuccessCondition.MaxRatio)
+			if err != nil {
+				allErrs = append(allErrs, field.Invalid(condPath.Child("maxRatio"), *obj.Spec.SuccessCondition.MaxRatio, err.Error()))
+			} else if parsed <= 0 {
+				allErrs = append(allErrs, field.Invalid(condPath.Child("maxRatio"), *obj.Spec.SuccessCondition.MaxRatio,
+					"maxRatio must be greater than 0"))
+			}
+			if !hasBaseline {
+				allErrs = append(allErrs, field.Invalid(condPath.Child("maxRatio"), *obj.Spec.SuccessCondition.MaxRatio,
+					"maxRatio requires provider=prometheus with prometheus.baselineQuery set"))
+			}
+		}
+	}
+
+	if hasBaseline && !hasBaselineBound {
+		allErrs = append(allErrs, field.Required(specPath.Child("successCondition"),
+			"maxDelta or maxRatio is required when prometheus.baselineQuery is set"))
 	}
 
 	if len(allErrs) == 0 {

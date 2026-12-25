@@ -98,9 +98,15 @@ spec:
                       (e.g., http://prometheus.monitoring.svc:9090).
                     minLength: 1
                     type: string
+                  baselineQuery:
+                    description: |-
+                      BaselineQuery is an optional PromQL expression returning a scalar or single-element vector for the
+                      stable/baseline workload. When set, RolloutGuard compares Query (canary) against BaselineQuery (stable)
+                      using SuccessCondition.MaxDelta and/or SuccessCondition.MaxRatio.
+                    type: string
                   query:
                     description: Query is the PromQL expression returning a scalar
-                      or single-element vector.
+                      or single-element vector for the canary workload.
                     minLength: 1
                     type: string
                 required:
@@ -118,6 +124,18 @@ spec:
                 description: SuccessCondition defines numeric thresholds for evaluating
                   metric values.
                 properties:
+                  maxDelta:
+                    description: |-
+                      MaxDelta is the inclusive upper bound on (canaryValue - baselineValue) when Prometheus.BaselineQuery is set
+                      (e.g. "0.02" allows canary error rate to exceed stable baseline by at most 0.02).
+                    pattern: ^-?[0-9]+(\.[0-9]+)?$
+                    type: string
+                  maxRatio:
+                    description: |-
+                      MaxRatio is the inclusive upper bound on (canaryValue / baselineValue) when Prometheus.BaselineQuery is set
+                      (e.g. "1.25" allows canary latency to be at most 1.25x baseline). Evaluated as canaryValue <= baselineValue * maxRatio.
+                    pattern: ^[0-9]+(\.[0-9]+)?$
+                    type: string
                   maxValue:
                     description: MaxValue is the inclusive upper bound for a passing
                       metric value (e.g. "0.05" or "250").

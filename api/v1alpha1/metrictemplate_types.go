@@ -36,9 +36,15 @@ type PrometheusProviderSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Address string `json:"address"`
 
-	// Query is the PromQL expression returning a scalar or single-element vector.
+	// Query is the PromQL expression returning a scalar or single-element vector for the canary workload.
 	// +kubebuilder:validation:MinLength=1
 	Query string `json:"query"`
+
+	// BaselineQuery is an optional PromQL expression returning a scalar or single-element vector for the
+	// stable/baseline workload. When set, RolloutGuard compares Query (canary) against BaselineQuery (stable)
+	// using SuccessCondition.MaxDelta and/or SuccessCondition.MaxRatio.
+	// +optional
+	BaselineQuery string `json:"baselineQuery,omitempty"`
 }
 
 // HTTPProviderSpec configures an HTTP health/SLO probe.
@@ -74,6 +80,18 @@ type SuccessConditionSpec struct {
 	// +kubebuilder:validation:Pattern=`^-?[0-9]+(\.[0-9]+)?$`
 	// +optional
 	MinValue *string `json:"minValue,omitempty"`
+
+	// MaxDelta is the inclusive upper bound on (canaryValue - baselineValue) when Prometheus.BaselineQuery is set
+	// (e.g. "0.02" allows canary error rate to exceed stable baseline by at most 0.02).
+	// +kubebuilder:validation:Pattern=`^-?[0-9]+(\.[0-9]+)?$`
+	// +optional
+	MaxDelta *string `json:"maxDelta,omitempty"`
+
+	// MaxRatio is the inclusive upper bound on (canaryValue / baselineValue) when Prometheus.BaselineQuery is set
+	// (e.g. "1.25" allows canary latency to be at most 1.25x baseline). Evaluated as canaryValue <= baselineValue * maxRatio.
+	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?$`
+	// +optional
+	MaxRatio *string `json:"maxRatio,omitempty"`
 }
 
 // MetricTemplateSpec defines a reusable SLO metric check template.

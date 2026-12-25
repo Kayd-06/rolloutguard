@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -44,10 +45,13 @@ const (
 	maxResponseBodyBytes     = 1 << 20 // 1 MiB
 )
 
+var errEmptyPrometheusVector = errors.New("prometheus query returned empty vector")
+
 // Result represents the outcome of evaluating SLO gates for a CanaryRollout step.
 type Result struct {
-	Passed  bool
-	Message string
+	Passed       bool
+	Inconclusive bool
+	Message      string
 }
 
 // TemplateVars holds values substituted into MetricTemplate queries and URLs.
@@ -101,8 +105,9 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 		res := a.evaluateTemplate(ctx, &tmpl, vars)
 		if !res.Passed {
 			return Result{
-				Passed:  false,
-				Message: fmt.Sprintf("template %s (%s): %s", tmpl.Name, tmpl.Spec.Provider, res.Message),
+				Passed:       false,
+				Inconclusive: res.Inconclusive,
+				Message:      fmt.Sprintf("template %s (%s): %s", tmpl.Name, tmpl.Spec.Provider, res.Message),
 			}, nil
 		}
 		summaries = append(summaries, fmt.Sprintf("%s=%s", tmpl.Name, res.Message))
@@ -163,15 +168,59 @@ func (a *TemplateAnalyzer) evaluatePrometheus(
 		return Result{Passed: false, Message: "prometheus provider spec is nil"}, "error"
 	}
 
-	renderedQuery, err := RenderTemplate(tmpl.Spec.Prometheus.Query, vars)
+	canaryVal, err := a.queryPrometheus(ctx, tmpl.Spec.Prometheus.Address, tmpl.Spec.Prometheus.Query, vars)
 	if err != nil {
-		return Result{Passed: false, Message: fmt.Sprintf("render query template: %v", err)}, "error"
+		if errors.Is(err, errEmptyPrometheusVector) {
+			return Result{Passed: false, Inconclusive: true, Message: err.Error()}, "inconclusive"
+		}
+		return Result{Passed: false, Message: err.Error()}, "error"
 	}
 
-	baseAddr := strings.TrimRight(tmpl.Spec.Prometheus.Address, "/")
+	ok, msg, err := CheckThresholds(canaryVal, tmpl.Spec.SuccessCondition)
+	if err != nil {
+		return Result{Passed: false, Message: err.Error()}, "error"
+	}
+	if !ok {
+		return Result{Passed: false, Message: msg}, "failed"
+	}
+
+	if strings.TrimSpace(tmpl.Spec.Prometheus.BaselineQuery) != "" {
+		baselineVal, err := a.queryPrometheus(ctx, tmpl.Spec.Prometheus.Address, tmpl.Spec.Prometheus.BaselineQuery, vars)
+		if err != nil {
+			if errors.Is(err, errEmptyPrometheusVector) {
+				return Result{Passed: false, Inconclusive: true, Message: fmt.Sprintf("baseline %s", err.Error())}, "inconclusive"
+			}
+			return Result{Passed: false, Message: fmt.Sprintf("baseline query: %v", err)}, "error"
+		}
+
+		baseOK, baseMsg, err := CheckBaselineComparison(canaryVal, baselineVal, tmpl.Spec.SuccessCondition)
+		if err != nil {
+			return Result{Passed: false, Message: err.Error()}, "error"
+		}
+		if !baseOK {
+			return Result{Passed: false, Message: baseMsg}, "failed"
+		}
+		return Result{Passed: true, Message: baseMsg}, "passed"
+	}
+
+	return Result{Passed: true, Message: msg}, "passed"
+}
+
+func (a *TemplateAnalyzer) queryPrometheus(
+	ctx context.Context,
+	address string,
+	rawQuery string,
+	vars TemplateVars,
+) (float64, error) {
+	renderedQuery, err := RenderTemplate(rawQuery, vars)
+	if err != nil {
+		return 0, fmt.Errorf("render query template: %w", err)
+	}
+
+	baseAddr := strings.TrimRight(address, "/")
 	endpoint, err := url.Parse(baseAddr + "/api/v1/query")
 	if err != nil {
-		return Result{Passed: false, Message: fmt.Sprintf("invalid prometheus address %q: %v", baseAddr, err)}, "error"
+		return 0, fmt.Errorf("invalid prometheus address %q: %w", baseAddr, err)
 	}
 	q := endpoint.Query()
 	q.Set("query", strings.TrimSpace(renderedQuery))
@@ -179,36 +228,24 @@ func (a *TemplateAnalyzer) evaluatePrometheus(
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return Result{Passed: false, Message: fmt.Sprintf("build prometheus request: %v", err)}, "error"
+		return 0, fmt.Errorf("build prometheus request: %w", err)
 	}
 
 	resp, err := a.httpClient().Do(req)
 	if err != nil {
-		return Result{Passed: false, Message: fmt.Sprintf("prometheus request failed: %v", err)}, "error"
+		return 0, fmt.Errorf("prometheus request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if err != nil {
-		return Result{Passed: false, Message: fmt.Sprintf("read prometheus response: %v", err)}, "error"
+		return 0, fmt.Errorf("read prometheus response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Result{Passed: false, Message: fmt.Sprintf("prometheus returned HTTP %d", resp.StatusCode)}, "error"
+		return 0, fmt.Errorf("prometheus returned HTTP %d", resp.StatusCode)
 	}
 
-	val, err := parsePrometheusValue(body)
-	if err != nil {
-		return Result{Passed: false, Message: err.Error()}, "error"
-	}
-
-	ok, msg, err := CheckThresholds(val, tmpl.Spec.SuccessCondition)
-	if err != nil {
-		return Result{Passed: false, Message: err.Error()}, "error"
-	}
-	if !ok {
-		return Result{Passed: false, Message: msg}, "failed"
-	}
-	return Result{Passed: true, Message: msg}, "passed"
+	return parsePrometheusValue(body)
 }
 
 func parsePrometheusValue(body []byte) (float64, error) {
@@ -233,7 +270,7 @@ func parsePrometheusValue(body []byte) (float64, error) {
 			return 0, fmt.Errorf("decode vector result: %w", err)
 		}
 		if len(samples) == 0 {
-			return 0, fmt.Errorf("prometheus query returned empty vector")
+			return 0, errEmptyPrometheusVector
 		}
 		return extractPrometheusFloat(samples[0].Value)
 	default:
@@ -353,28 +390,81 @@ func RenderTemplate(raw string, vars TemplateVars) (string, error) {
 
 // CheckThresholds validates val against optional inclusive MinValue and MaxValue bounds.
 func CheckThresholds(val float64, cond *rolloutv1alpha1.SuccessConditionSpec) (bool, string, error) {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return false, "", fmt.Errorf("metric value must be finite")
+	}
 	if cond == nil {
 		return true, fmt.Sprintf("value=%.4g", val), nil
 	}
 	if cond.MaxValue != nil {
-		maxVal, err := strconv.ParseFloat(*cond.MaxValue, 64)
+		maxVal, err := parseFiniteFloat(*cond.MaxValue, "maxValue")
 		if err != nil {
-			return false, "", fmt.Errorf("invalid maxValue %q: %w", *cond.MaxValue, err)
+			return false, "", err
 		}
 		if val > maxVal {
 			return false, fmt.Sprintf("value %.4g exceeds maxValue %.4g", val, maxVal), nil
 		}
 	}
 	if cond.MinValue != nil {
-		minVal, err := strconv.ParseFloat(*cond.MinValue, 64)
+		minVal, err := parseFiniteFloat(*cond.MinValue, "minValue")
 		if err != nil {
-			return false, "", fmt.Errorf("invalid minValue %q: %w", *cond.MinValue, err)
+			return false, "", err
 		}
 		if val < minVal {
 			return false, fmt.Sprintf("value %.4g below minValue %.4g", val, minVal), nil
 		}
 	}
 	return true, fmt.Sprintf("value=%.4g", val), nil
+}
+
+// CheckBaselineComparison validates canaryVal relative to baselineVal using optional MaxDelta and MaxRatio bounds.
+func CheckBaselineComparison(canaryVal, baselineVal float64, cond *rolloutv1alpha1.SuccessConditionSpec) (bool, string, error) {
+	if math.IsNaN(canaryVal) || math.IsInf(canaryVal, 0) || math.IsNaN(baselineVal) || math.IsInf(baselineVal, 0) {
+		return false, "", fmt.Errorf("canary and baseline values must be finite")
+	}
+	delta := canaryVal - baselineVal
+	if cond == nil {
+		return true, fmt.Sprintf("canary=%.4g baseline=%.4g delta=%.4g", canaryVal, baselineVal, delta), nil
+	}
+	if cond.MaxDelta != nil {
+		maxDelta, err := parseFiniteFloat(*cond.MaxDelta, "maxDelta")
+		if err != nil {
+			return false, "", err
+		}
+		if delta > maxDelta {
+			return false, fmt.Sprintf("canary %.4g vs baseline %.4g: delta %.4g exceeds maxDelta %.4g",
+				canaryVal, baselineVal, delta, maxDelta), nil
+		}
+	}
+	if cond.MaxRatio != nil {
+		maxRatio, err := parseFiniteFloat(*cond.MaxRatio, "maxRatio")
+		if err != nil {
+			return false, "", err
+		}
+		if maxRatio <= 0 {
+			return false, "", fmt.Errorf("invalid maxRatio %q: must be greater than 0", *cond.MaxRatio)
+		}
+		if baselineVal < 0 {
+			return false, "", fmt.Errorf("cannot evaluate maxRatio with negative baseline value %.4g", baselineVal)
+		}
+		limit := baselineVal * maxRatio
+		if canaryVal > limit {
+			return false, fmt.Sprintf("canary %.4g vs baseline %.4g: exceeds maxRatio %.4g (limit %.4g)",
+				canaryVal, baselineVal, maxRatio, limit), nil
+		}
+	}
+	return true, fmt.Sprintf("canary=%.4g baseline=%.4g delta=%.4g", canaryVal, baselineVal, delta), nil
+}
+
+func parseFiniteFloat(raw, fieldName string) (float64, error) {
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", fieldName, raw, err)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("invalid %s %q: must be finite", fieldName, raw)
+	}
+	return v, nil
 }
 
 func (a *TemplateAnalyzer) httpClient() *http.Client {

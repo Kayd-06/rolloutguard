@@ -117,12 +117,12 @@ func RecordStepPromotion(namespace, rollout string) {
 	StepPromotionsTotal.WithLabelValues(namespace, rollout).Inc()
 }
 
-// RecordRollback increments the rollback counter for a rollout and reason ("slo_breach" or "abort").
+// RecordRollback increments the rollback counter for a rollout and reason ("slo_breach", "inconclusive_limit", or "abort").
 func RecordRollback(namespace, rollout, reason string) {
 	RollbacksTotal.WithLabelValues(namespace, rollout, reason).Inc()
 }
 
-// RecordAnalysis records an SLO evaluation outcome ("passed", "failed", or "error") and its duration.
+// RecordAnalysis records an SLO evaluation outcome ("passed", "failed", "inconclusive", or "error") and its duration.
 func RecordAnalysis(provider, result string, duration time.Duration) {
 	AnalysisEvaluationsTotal.WithLabelValues(provider, result).Inc()
 	AnalysisDurationSeconds.WithLabelValues(provider).Observe(duration.Seconds())
