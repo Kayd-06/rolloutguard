@@ -22,6 +22,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 func TestDemoServerHealthy(t *testing.T) {
@@ -76,5 +79,76 @@ func TestDemoServerFaultInjected(t *testing.T) {
 	wantMetric := "demo_http_requests_total{version=\"v3-bad\",code=\"500\"} 2"
 	if !strings.Contains(rec.Body.String(), wantMetric) {
 		t.Fatalf("unexpected /metrics output:\n%s", rec.Body.String())
+	}
+}
+
+// TestDemoServerMetricsExposition verifies /metrics is valid Prometheus text format
+// for both healthy and fault-injecting versions, and that scraping /metrics itself
+// is not counted as application traffic.
+func TestDemoServerMetricsExposition(t *testing.T) {
+	cases := []struct {
+		version   string
+		errorRate float64
+		wantCode  int
+	}{
+		{version: "v1", errorRate: 0.0, wantCode: http.StatusOK},
+		{version: "v2", errorRate: 0.0, wantCode: http.StatusOK},
+		{version: "v3-bad", errorRate: 1.0, wantCode: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.version, func(t *testing.T) {
+			srv := newDemoServer(tc.version, tc.errorRate)
+			h := srv.handler()
+
+			for i := 0; i < 3; i++ {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+				if rec.Code != tc.wantCode {
+					t.Fatalf("GET / status = %d, want %d", rec.Code, tc.wantCode)
+				}
+			}
+
+			var body string
+			for i := 0; i < 2; i++ {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+				}
+				if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+					t.Fatalf("GET /metrics Content-Type = %q, want text/plain exposition format", ct)
+				}
+				body = rec.Body.String()
+			}
+
+			parser := expfmt.NewTextParser(model.UTF8Validation)
+			families, err := parser.TextToMetricFamilies(strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("parse Prometheus exposition: %v\n%s", err, body)
+			}
+			fam, ok := families["demo_http_requests_total"]
+			if !ok {
+				t.Fatalf("demo_http_requests_total missing from /metrics:\n%s", body)
+			}
+
+			got := map[string]float64{}
+			for _, m := range fam.GetMetric() {
+				labels := map[string]string{}
+				for _, lp := range m.GetLabel() {
+					labels[lp.GetName()] = lp.GetValue()
+				}
+				if labels["version"] != tc.version {
+					t.Fatalf("version label = %q, want %q", labels["version"], tc.version)
+				}
+				got[labels["code"]] = m.GetCounter().GetValue()
+			}
+			wantOK, wantErr := 3.0, 0.0
+			if tc.wantCode == http.StatusInternalServerError {
+				wantOK, wantErr = 0.0, 3.0
+			}
+			if got["200"] != wantOK || got["500"] != wantErr {
+				t.Fatalf("counters code=200:%v code=500:%v, want %v/%v (scrapes must not be counted)", got["200"], got["500"], wantOK, wantErr)
+			}
+		})
 	}
 }
