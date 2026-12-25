@@ -536,7 +536,9 @@ kubectl logs -n "$NAMESPACE" "$TRAFFIC_POD" --tail=3 || true
 
 # Real 5xx recorded by Prometheus from the v3-bad canary pods.
 err_5xx="$(prom_query 'sum(demo_http_requests_total{job="demo-app",code="500",version="v3-bad"})')"
-ok_200="$(prom_query 'sum(demo_http_requests_total{job="demo-app",code="200",version="v2"})')"
+# The v2 canary pods are deleted after promotion, so look back over the whole run.
+ok_200="$(prom_query 'sum(max_over_time(demo_http_requests_total{job="demo-app",code="200",version="v2",role="canary"}[1h]))')"
+err_5xx="$(prom_query 'sum(max_over_time(demo_http_requests_total{job="demo-app",code="500",version="v3-bad",role="canary"}[1h]))')"
 log "Prometheus demo-app counters: v3-bad 500s=${err_5xx:-none}, v2 200s=${ok_200:-none}"
 [ -n "$err_5xx" ] && awk -v v="$err_5xx" 'BEGIN { exit !(v > 0) }' || fail "Prometheus recorded no v3-bad HTTP 500s"
 [ -n "$ok_200" ] && awk -v v="$ok_200" 'BEGIN { exit !(v > 0) }' || fail "Prometheus recorded no v2 HTTP 200s"
