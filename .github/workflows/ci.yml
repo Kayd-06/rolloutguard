@@ -82,6 +82,33 @@ jobs:
           helm lint deploy/helm/rolloutguard --strict             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true             --set grafanaDashboard.enabled=true
           helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true             --set grafanaDashboard.enabled=true > /dev/null
 
+  release:
+    name: goreleaser & krew manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate .goreleaser.yaml
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
+      - name: Snapshot build kubectl-rolloutguard for all release platforms
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean
+      - name: Validate Krew plugin manifest YAML
+        run: |
+          python3 -c "import yaml,sys; docs=list(yaml.safe_load_all(open('deploy/krew/rolloutguard.yaml'))); d=docs[0]; assert d['apiVersion']=='krew.googlecontainertools.github.com/v1alpha2', d['apiVersion']; assert d['kind']=='Plugin'; assert d['metadata']['name']=='rolloutguard'; assert len(d['spec']['platforms'])==2; print('krew manifest OK:', d['metadata']['name'])"
+
   docker:
     name: docker build
     runs-on: ubuntu-latest
@@ -89,6 +116,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build controller container image
         run: docker build -t rolloutguard:ci .
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Builds linux/amd64 and linux/arm64 without QEMU to prove the
+      # Dockerfile cross-compiles natively on the build host.
+      - name: Build multi-arch image without pushing (native cross-compilation, no QEMU)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          outputs: type=cacheonly
 
   kind-e2e:
     name: kind e2e

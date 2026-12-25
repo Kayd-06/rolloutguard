@@ -136,6 +136,7 @@ func NewRootCmd(opts *Options) *cobra.Command {
 	root.AddCommand(
 		newListCmd(opts),
 		newStatusCmd(opts),
+		newWatchCmd(opts),
 		newPauseCmd(opts),
 		newResumeCmd(opts),
 		newPromoteCmd(opts),

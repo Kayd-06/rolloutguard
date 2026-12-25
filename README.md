@@ -127,6 +127,66 @@ kubectl rolloutguard promote sample-api-rollout          # advance one step
 kubectl rolloutguard promote sample-api-rollout --full   # promote immediately to 100%
 kubectl rolloutguard abort sample-api-rollout
 kubectl rolloutguard version
+
+# Live terminal dashboard (Ctrl+C to exit)
+kubectl rolloutguard watch sample-api-rollout
+kubectl rolloutguard watch sample-api-rollout --until-complete          # exit on Succeeded or Degraded
+kubectl rolloutguard watch sample-api-rollout --plain                   # ASCII, no colors or cursor control
+kubectl rolloutguard status sample-api-rollout --dashboard              # print one dashboard frame
+kubectl rolloutguard status sample-api-rollout -w --dashboard           # same dashboard from status --watch
+```
+
+`watch` redraws a dashboard in place on a terminal: the rollout name and namespace, a phase badge (`[ ANALYZING ]`, `[ SUCCEEDED ]`, `[ DEGRADED ]`, ...; colored on a TTY or with `--color`), the stable and canary images, a canary traffic weight bar such as `Canary Weight   [████████░░░░░░░░░░░░] 40% (step 1/4)`, analysis counters (`Failed: 0/2 | Inconclusive: 0/3`) with the latest analysis message, and the most recent Kubernetes Events for that `CanaryRollout` (deduplicated, newest first, bounded by `--events`, default 8). When output is not a terminal, or with `--plain`, it prints plain ASCII frames and only reprints when something changed. Plain `status` and `status --watch` output is unchanged.
+
+#### Install the CLI from a release or with Krew
+
+Release archives are built by GoReleaser for `linux`, `darwin`, and `windows` on `amd64` and `arm64`:
+
+```bash
+VERSION=1.0.0   # release version without the leading "v"
+curl -sSfL -o rolloutguard.tar.gz   "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/rolloutguard_${VERSION}_linux_amd64.tar.gz"
+curl -sSfL -o checksums.txt   "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt
+tar -xzf rolloutguard.tar.gz kubectl-rolloutguard
+sudo install kubectl-rolloutguard /usr/local/bin/kubectl-rolloutguard
+kubectl rolloutguard version
+```
+
+The Krew manifest template lives at [`deploy/krew/rolloutguard.yaml`](deploy/krew/rolloutguard.yaml). Fill in the release tag and the `sha256` values from that release's `checksums.txt`, then:
+
+```bash
+kubectl krew install --manifest rolloutguard.yaml
+kubectl rolloutguard watch sample-api-rollout
+```
+
+## Supply Chain: SBOM and Signatures
+
+- **Container images** (`ghcr.io/kayd-06/rolloutguard`) are built for `linux/amd64` and `linux/arm64` by `.github/workflows/images.yml`. The `Dockerfile` compiles the manager on the builder's native platform (`FROM --platform=$BUILDPLATFORM`) and cross-compiles with `GOOS=$TARGETOS GOARCH=$TARGETARCH`, and the distroless final stage has no `RUN` steps, so `arm64` images build without QEMU emulation. Buildx attaches an SBOM and max-mode provenance attestations, and the pushed image digest is signed with keyless Cosign (GitHub OIDC).
+- **CLI releases** are built by GoReleaser (`.goreleaser.yaml`, `.github/workflows/release.yml`) on `v*` tags and publish archives, `checksums.txt`, an SPDX SBOM (`*.sbom.json`) per archive, and a keyless Cosign signature and certificate for `checksums.txt` (`checksums.txt.sig`, `checksums.txt.pem`).
+
+```bash
+# Verify the container image signature
+cosign verify ghcr.io/kayd-06/rolloutguard:<tag> \
+  --certificate-identity-regexp '^https://github.com/Kayd-06/rolloutguard/\.github/workflows/images\.yml@refs/(heads/main|tags/v.*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# Inspect the SBOM and provenance attestations attached to the image
+docker buildx imagetools inspect ghcr.io/kayd-06/rolloutguard:<tag> --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/kayd-06/rolloutguard:<tag> --format '{{ json .Provenance }}'
+
+# Verify the CLI release checksums signature
+cosign verify-blob checksums.txt \
+  --signature checksums.txt.sig \
+  --certificate checksums.txt.pem \
+  --certificate-identity-regexp '^https://github.com/Kayd-06/rolloutguard/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Build the multi-arch image locally without pushing:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=rolloutguard-multiarch.tar .
+goreleaser check && goreleaser release --snapshot --clean   # local snapshot release of kubectl-rolloutguard
 ```
 
 ## Benchmarks

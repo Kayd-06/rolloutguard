@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# GoReleaser v2 configuration for the kubectl-rolloutguard kubectl plugin.
+version: 2
+
+project_name: rolloutguard
+
+before:
+  hooks:
+    - go mod download
+    - go vet ./...
+
+builds:
+  - id: kubectl-rolloutguard
+    main: ./cmd/kubectl-rolloutguard
+    binary: kubectl-rolloutguard
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/Kayd-06/rolloutguard/internal/cli.Version={{ .Version }}
+      - -X github.com/Kayd-06/rolloutguard/internal/cli.Commit={{ .Commit }}
+      - -X github.com/Kayd-06/rolloutguard/internal/cli.Date={{ .Date }}
+
+archives:
+  - id: kubectl-rolloutguard
+    ids:
+      - kubectl-rolloutguard
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    # krew and the README download commands rely on these archive names:
+    # rolloutguard_<version>_<os>_<arch>.tar.gz (or .zip on windows)
+    name_template: "rolloutguard_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - deploy/krew/rolloutguard.yaml
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - id: archives
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.sbom.json"
+
+signs:
+  - id: checksums
+    cmd: cosign
+    signature: "${artifact}.sig"
+    certificate: "${artifact}.pem"
+    artifacts: checksum
+    output: true
+    args:
+      - sign-blob
+      - "--yes"
+      - "--output-signature=${signature}"
+      - "--output-certificate=${certificate}"
+      - "${artifact}"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - Merge pull request
+      - Merge branch
+
+release:
+  github:
+    owner: Kayd-06
+    name: rolloutguard
+  draft: false
+  prerelease: auto

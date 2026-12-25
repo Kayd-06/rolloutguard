@@ -1,0 +1,55 @@
+# Krew plugin manifest template for kubectl-rolloutguard.
+#
+# This file is a template: replace {{ .TagName }} with the release tag (for
+# example v1.0.0) and each sha256 placeholder with the matching line from the
+# release's checksums.txt before submitting it to a Krew index
+# (https://github.com/kubernetes-sigs/krew-index) or installing it directly:
+#
+#   kubectl krew install --manifest rolloutguard.yaml
+#
+# Archive names match .goreleaser.yaml:
+#   rolloutguard_<version>_<os>_<arch>.tar.gz  (linux, darwin)
+#   rolloutguard_<version>_<os>_<arch>.zip     (windows)
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: rolloutguard
+spec:
+  version: "{{ .TagName }}"
+  homepage: https://github.com/Kayd-06/rolloutguard
+  shortDescription: Manage RolloutGuard progressive canary rollouts
+  description: |
+    kubectl-rolloutguard inspects and controls CanaryRollout resources
+    managed by the RolloutGuard operator: list rollouts, show status,
+    watch a live terminal dashboard, and pause, resume, promote, or
+    abort a progressive canary rollout.
+  caveats: |
+    The RolloutGuard operator and its CRDs must be installed in the cluster.
+    See https://github.com/Kayd-06/rolloutguard#quickstart
+  platforms:
+    - selector:
+        matchExpressions:
+          - key: os
+            operator: In
+            values: ["darwin", "linux"]
+      uri: https://github.com/Kayd-06/rolloutguard/releases/download/{{ .TagName }}/rolloutguard_{{ .Version }}_{{ .Os }}_{{ .Arch }}.tar.gz
+      sha256: "{{ .Sha256 }}"
+      bin: kubectl-rolloutguard
+      files:
+        - from: "./kubectl-rolloutguard"
+          to: "."
+        - from: "./LICENSE"
+          to: "."
+    - selector:
+        matchExpressions:
+          - key: os
+            operator: In
+            values: ["windows"]
+      uri: https://github.com/Kayd-06/rolloutguard/releases/download/{{ .TagName }}/rolloutguard_{{ .Version }}_windows_{{ .Arch }}.zip
+      sha256: "{{ .Sha256 }}"
+      bin: kubectl-rolloutguard.exe
+      files:
+        - from: "./kubectl-rolloutguard.exe"
+          to: "."
+        - from: "./LICENSE"
+          to: "."
