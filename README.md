@@ -57,6 +57,26 @@ helm upgrade --install rolloutguard deploy/helm/rolloutguard \
   --wait
 ```
 
+#### Install the signed OCI Helm chart from GHCR
+
+Tagged releases (`v*`) publish the chart to GHCR as an OCI artifact with `.github/workflows/helm-chart.yml`. The chart version drops the leading `v` from the tag (`v1.0.0` becomes `1.0.0`), and the pushed digest is signed with keyless Cosign (GitHub OIDC).
+
+```bash
+CHART_VERSION=1.0.0   # chart version without the leading "v"
+
+helm install rolloutguard oci://ghcr.io/kayd-06/charts/rolloutguard --version "${CHART_VERSION}" \
+  --namespace rolloutguard-system \
+  --create-namespace \
+  --wait
+
+# Verify the chart signature before installing (optional)
+cosign verify "ghcr.io/kayd-06/charts/rolloutguard:${CHART_VERSION}" \
+  --certificate-identity-regexp '^https://github.com/Kayd-06/rolloutguard/\.github/workflows/helm-chart\.yml@refs/(heads/.+|tags/v.*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The OCI chart is published when a `v*` tag is pushed. Until the first release tag exists, install from a checkout with the commands above.
+
 ### 2. Define a `MetricTemplate` and `CanaryRollout`
 
 ```yaml
@@ -318,6 +338,7 @@ kubectl rolloutguard watch sample-api-rollout
 ## Supply Chain: SBOM and Signatures
 
 - **Container images** (`ghcr.io/kayd-06/rolloutguard`) are built for `linux/amd64` and `linux/arm64` by `.github/workflows/images.yml`. The `Dockerfile` compiles the manager on the builder's native platform (`FROM --platform=$BUILDPLATFORM`) and cross-compiles with `GOOS=$TARGETOS GOARCH=$TARGETARCH`, and the distroless final stage has no `RUN` steps, so `arm64` images build without QEMU emulation. Buildx attaches an SBOM and max-mode provenance attestations, and the pushed image digest is signed with keyless Cosign (GitHub OIDC).
+- **OCI Helm charts** (`oci://ghcr.io/kayd-06/charts/rolloutguard`) are packaged, pushed, and signed by digest with keyless Cosign by `.github/workflows/helm-chart.yml` on `v*` tags (or by manual `workflow_dispatch`). Verify a chart with the `cosign verify` command in [Install the signed OCI Helm chart from GHCR](#install-the-signed-oci-helm-chart-from-ghcr).
 - **CLI releases** are built by GoReleaser (`.goreleaser.yaml`, `.github/workflows/release.yml`) on `v*` tags and publish archives, `checksums.txt`, an SPDX SBOM (`*.sbom.json`) per archive, and a keyless Cosign signature and certificate for `checksums.txt` (`checksums.txt.sig`, `checksums.txt.pem`).
 
 ```bash

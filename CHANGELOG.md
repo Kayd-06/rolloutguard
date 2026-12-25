@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Cosign-Signed OCI Helm Chart Publishing (#14):**
+  - Added `.github/workflows/helm-chart.yml`, triggered on `v*` tags and `workflow_dispatch` (optional `version` and `dry_run` inputs). It lints (`helm lint --strict`) and renders the chart, derives the chart version by stripping the leading `v` from the tag, packages it with `helm package`, pushes it to `oci://ghcr.io/kayd-06/charts`, signs the pushed digest keyless with Cosign, and verifies the signature against the workflow identity and the GitHub Actions OIDC issuer. `dry_run` packages and validates without logging in, pushing, or signing.
+  - The CI `helm lint & template` job now packages the chart with `helm package` and checks that the `.tgz` archive is produced and contains `rolloutguard/Chart.yaml`.
+  - Added Artifact Hub metadata to `deploy/helm/rolloutguard/Chart.yaml` (`artifacthub.io/license`, `artifacthub.io/category`, `artifacthub.io/operator`, `artifacthub.io/links`, plus a maintainer URL).
+  - Documented OCI chart installation and Cosign verification in `README.md` (text only).
+
 - **Declarative CRD CEL Validation & `v1beta1` Conversion Webhook (#13):**
   - Added `rollout.kayd.dev/v1beta1` `CanaryRollout` and `MetricTemplate` with full feature parity with `v1alpha1`. `v1beta1` is the storage version and conversion hub (`conversion.Hub`), and `v1alpha1` remains served as the spoke. `v1alpha1` implements `conversion.Convertible` with lossless `ConvertTo`/`ConvertFrom` covering every spec and status field.
   - Added CRD CEL validation (`x-kubernetes-validations`) on both versions: `spec.targetRef` is immutable after creation; `headerRouting` and `mirror.enabled` require `trafficRouting.httpRouteRef`; notification webhook URLs must start with `http://` or `https://`; and `MetricTemplate` requires `prometheus.query`, `http.url`, or `job.image` for the selected provider. The kube-apiserver enforces these rules even when admission webhooks are disabled.

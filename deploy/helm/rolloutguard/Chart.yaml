@@ -9,6 +9,7 @@ sources:
   - https://github.com/Kayd-06/rolloutguard
 maintainers:
   - name: Kunal Dadlani
+    url: https://github.com/Kayd-06
 keywords:
   - kubernetes
   - operator
@@ -16,3 +17,12 @@ keywords:
   - gateway-api
   - prometheus
   - progressive-delivery
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: integration-delivery
+  artifacthub.io/operator: "true"
+  artifacthub.io/links: |
+    - name: source
+      url: https://github.com/Kayd-06/rolloutguard
+    - name: changelog
+      url: https://github.com/Kayd-06/rolloutguard/blob/main/CHANGELOG.md
