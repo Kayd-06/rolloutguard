@@ -86,7 +86,7 @@ jobs:
           VERSION="$(awk '/^version:/ {print $2; exit}' deploy/helm/rolloutguard/Chart.yaml | tr -d '"')"
           PKG="/tmp/helm-pkg/rolloutguard-${VERSION}.tgz"
           test -s "$PKG"
-          tar -tzf "$PKG" | grep -qx 'rolloutguard/Chart.yaml'
+          tar -tzf "$PKG" rolloutguard/Chart.yaml >/dev/null
           helm show chart "$PKG"
           ls -l /tmp/helm-pkg
       - name: Lint & render Helm chart (HA + webhooks + cert-manager + ServiceMonitor + Grafana dashboard)
