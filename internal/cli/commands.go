@@ -84,6 +84,8 @@ func newStatusCmd(opts *Options) *cobra.Command {
 	var interval time.Duration
 	var exitOnComplete bool
 	var outputFormat string
+	var dashboard bool
+	dash := &watchOptions{}
 
 	cmd := &cobra.Command{
 		Use:   "status <name>",
@@ -102,6 +104,21 @@ func newStatusCmd(opts *Options) *cobra.Command {
 			}
 
 			key := types.NamespacedName{Namespace: ns, Name: args[0]}
+			if dashboard {
+				if outputFormat != "table" {
+					return fmt.Errorf("--dashboard cannot be combined with -o %s", outputFormat)
+				}
+				dash.interval = interval
+				dash.untilComplete = dash.untilComplete || exitOnComplete
+				if err := dash.validate(); err != nil {
+					return err
+				}
+				if !watch {
+					// Render a single dashboard frame and exit.
+					return renderDashboardOnce(cmd.Context(), c, key, opts.Out, *dash)
+				}
+				return runDashboard(cmd.Context(), c, key, opts.Out, *dash)
+			}
 			renderOnce := func(ctx context.Context) (*rolloutv1alpha1.CanaryRollout, error) {
 				var cr rolloutv1alpha1.CanaryRollout
 				if err := c.Get(ctx, key, &cr); err != nil {
@@ -120,7 +137,7 @@ func newStatusCmd(opts *Options) *cobra.Command {
 			if !watch {
 				return nil
 			}
-			if exitOnComplete && isTerminalPhase(cr.Status.Phase) {
+			if (exitOnComplete || dash.untilComplete) && isTerminalPhase(cr.Status.Phase) {
 				return nil
 			}
 
@@ -145,7 +162,7 @@ func newStatusCmd(opts *Options) *cobra.Command {
 						}
 						lastSig = sig
 					}
-					if exitOnComplete && isTerminalPhase(next.Status.Phase) {
+					if (exitOnComplete || dash.untilComplete) && isTerminalPhase(next.Status.Phase) {
 						return nil
 					}
 				}
@@ -157,6 +174,11 @@ func newStatusCmd(opts *Options) *cobra.Command {
 	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "Polling interval when --watch is enabled")
 	cmd.Flags().BoolVar(&exitOnComplete, "exit-on-complete", false, "Exit --watch once the rollout reaches Succeeded or Degraded")
 	cmd.Flags().StringVarP(&outputFormat, "output", "o", "table", "Output format: table, json, or yaml")
+	cmd.Flags().BoolVar(&dashboard, "dashboard", false, "Render the live terminal dashboard (with --watch, redraws in place until Ctrl+C)")
+	cmd.Flags().BoolVar(&dash.color, "color", false, "Force ANSI colors in --dashboard output")
+	cmd.Flags().BoolVar(&dash.plain, "plain", false, "Use plain ASCII without ANSI colors in --dashboard output")
+	cmd.Flags().IntVar(&dash.maxEvents, "events", defaultDashboardEvent, "Maximum number of recent Kubernetes Events shown by --dashboard")
+	cmd.Flags().BoolVar(&dash.untilComplete, "until-complete", false, "Alias for --exit-on-complete")
 	return cmd
 }
 

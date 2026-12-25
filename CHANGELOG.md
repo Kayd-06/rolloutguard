@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Release Engineering, Krew Manifest & Live CLI Dashboard (#8):**
+  - Switched the `Dockerfile` to native Go cross-compilation (`FROM --platform=$BUILDPLATFORM` with `TARGETOS`/`TARGETARCH`) and removed QEMU from the GHCR image workflow.
+  - Added Buildx SBOM and max-mode provenance attestations to published multi-arch images, plus keyless Cosign signing of the pushed image digest, and a multi-arch (no push) Docker build in PR CI.
+  - Added `.goreleaser.yaml` (GoReleaser v2) building `kubectl-rolloutguard` for linux, darwin, and windows on amd64 and arm64 with version/commit/date ldflags, `checksums.txt`, SPDX SBOMs per archive, and keyless Cosign signing of `checksums.txt`.
+  - Added a `kubectl krew` plugin manifest template at `deploy/krew/rolloutguard.yaml` and a `Release` workflow (`.github/workflows/release.yml`) that runs GoReleaser with Syft and Cosign on `v*` tags.
+  - Added a `goreleaser & krew manifest` CI job that validates `.goreleaser.yaml` and snapshot-builds all release platforms.
+  - Added `kubectl-rolloutguard watch <name>` and `status --dashboard`: a live terminal dashboard showing the phase badge, stable/canary images, a canary weight progress bar, analysis counters, and recent deduplicated Kubernetes Events, with `--until-complete`, `--interval`, `--color`, `--plain`, and `--events` flags. Plain `status` output is unchanged.
+
 - **Canary vs. Baseline SLO Gates, Inconclusive Handling, Grafana Dashboard & Fuzzing (#7):**
   - Added optional `spec.prometheus.baselineQuery` along with `spec.successCondition.maxDelta` and `spec.successCondition.maxRatio` to `MetricTemplate` for live canary-vs-stable relative SLO evaluation.
   - Added optional `spec.analysis.inconclusiveLimit` and `status.inconclusiveChecks` to `CanaryRollout` so empty Prometheus vectors during canary warm-up retry as `Inconclusive` (recording `AnalysisInconclusive` events and `result="inconclusive"` metrics) up to the configured limit before rolling back with reason `inconclusive_limit`.

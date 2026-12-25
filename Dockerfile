@@ -1,5 +1,9 @@
-# Build the manager binary
-FROM golang:1.27 AS builder
+# syntax=docker/dockerfile:1
+
+# Build the manager binary natively on the build host ($BUILDPLATFORM) and
+# cross-compile it for the requested target platform ($TARGETOS/$TARGETARCH).
+# This avoids running the Go toolchain under QEMU emulation for linux/arm64.
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -12,9 +16,11 @@ COPY cmd/manager/main.go cmd/manager/main.go
 COPY api/ api/
 COPY internal/ internal/
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager ./cmd/manager
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o manager ./cmd/manager
 
-# Use distroless as minimal base image to package the manager binary
+# Use distroless as minimal base image to package the manager binary.
+# The final stage contains no RUN instructions, so the target-platform base
+# image never has to execute under emulation either.
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /
 COPY --from=builder /workspace/manager .

@@ -351,4 +351,82 @@ func TestCLIEnvtestEndToEnd(t *testing.T) {
 				stable.Spec.Template.Spec.Containers[0].Image, *stable.Spec.Replicas)
 		}
 	})
+
+	t.Run("watch dashboard renders live rollout state and controller events", func(t *testing.T) {
+		createDep(t, k8sClient, "cli-watch-app", "app:v1", 4)
+		cr := &rolloutv1alpha1.CanaryRollout{
+			ObjectMeta: metav1.ObjectMeta{Name: "cli-watch-rollout", Namespace: "default"},
+			Spec: rolloutv1alpha1.CanaryRolloutSpec{
+				TargetRef:   rolloutv1alpha1.TargetDeploymentRef{Name: "cli-watch-app"},
+				CanaryImage: "app:v2",
+				Steps: []rolloutv1alpha1.CanaryStep{
+					{SetWeight: 25, Pause: &metav1.Duration{Duration: 10 * time.Minute}},
+					{SetWeight: 100},
+				},
+				Analysis: &rolloutv1alpha1.AnalysisSpec{FailureLimit: 2},
+			},
+		}
+		if err := k8sClient.Create(ctx, cr); err != nil {
+			t.Fatalf("create CanaryRollout: %v", err)
+		}
+
+		waitForCondition(t, 10*time.Second, "cli-watch-rollout Analyzing at 25%", func() (bool, error) {
+			var cur rolloutv1alpha1.CanaryRollout
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: "cli-watch-rollout", Namespace: "default"}, &cur); err != nil {
+				return false, err
+			}
+			return cur.Status.Phase == rolloutv1alpha1.PhaseAnalyzing && cur.Status.CurrentWeight == 25, nil
+		})
+
+		// Controller events are written asynchronously by the event broadcaster.
+		var dashOut string
+		waitForCondition(t, 15*time.Second, "dashboard shows controller events", func() (bool, error) {
+			dashOut = runCLI("status", "cli-watch-rollout", "--dashboard", "--plain")
+			return strings.Contains(dashOut, "StepWeightApplied"), nil
+		})
+		for _, want := range []string{
+			"[ ANALYZING ]",
+			"Rollout:        cli-watch-rollout",
+			"Canary Image:   app:v2",
+			"[#####---------------] 25% (step 0/2)",
+			"Failed: 0/2",
+			"Recent Events",
+		} {
+			if !strings.Contains(dashOut, want) {
+				t.Errorf("dashboard output missing %q:\n%s", want, dashOut)
+			}
+		}
+		if strings.Contains(dashOut, "\033[") {
+			t.Errorf("--plain dashboard contains ANSI escapes:\n%q", dashOut)
+		}
+
+		// watch --until-complete returns once promote --full drives the rollout to Succeeded.
+		var buf bytes.Buffer
+		cliOpts := &Options{
+			Namespace: "default",
+			Out:       &buf,
+			ErrOut:    &buf,
+			ClientFactory: func(_ *Options) (client.Client, string, error) {
+				return k8sClient, "default", nil
+			},
+		}
+		watchCmd := NewRootCmd(cliOpts)
+		watchCmd.SetArgs([]string{"watch", "cli-watch-rollout", "--until-complete", "--plain", "--interval", "100ms"})
+		done := make(chan error, 1)
+		go func() { done <- watchCmd.ExecuteContext(ctx) }()
+
+		runCLI("promote", "cli-watch-rollout", "--full")
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("watch --until-complete failed: %v\noutput: %s", err, buf.String())
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("watch --until-complete did not exit after promotion\noutput: %s", buf.String())
+		}
+		watchOut := buf.String()
+		if !strings.Contains(watchOut, "[ ANALYZING ]") || !strings.Contains(watchOut, "[ SUCCEEDED ]") {
+			t.Errorf("watch output should show Analyzing then Succeeded:\n%s", watchOut)
+		}
+	})
 }
