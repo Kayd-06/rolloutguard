@@ -1,0 +1,133 @@
+name: Helm Chart
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Chart version to publish, with or without a leading "v" (e.g. 1.0.0). Defaults to the tag, or to the version in Chart.yaml when run from a branch.'
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Package and validate the chart without logging in, pushing, or signing."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+  # Required for keyless Cosign signing via GitHub OIDC.
+  id-token: write
+
+env:
+  CHART_DIR: deploy/helm/rolloutguard
+  OCI_REPO: oci://ghcr.io/kayd-06/charts
+  CHART_REF: ghcr.io/kayd-06/charts/rolloutguard
+
+jobs:
+  publish:
+    name: Package, Push & Sign OCI Helm Chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Lint Helm chart
+        run: helm lint "$CHART_DIR" --strict
+
+      - name: Render Helm chart
+        run: helm template rolloutguard "$CHART_DIR" --namespace rolloutguard-system > /dev/null
+
+      - name: Derive chart version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION}" ]; then
+            RAW="${INPUT_VERSION}"
+            SOURCE="workflow_dispatch input"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            RAW="${GITHUB_REF_NAME}"
+            SOURCE="tag ${GITHUB_REF_NAME}"
+          else
+            RAW="$(awk '/^version:/ {print $2; exit}' "$CHART_DIR/Chart.yaml" | tr -d '"')"
+            SOURCE="Chart.yaml"
+          fi
+          # Chart version is SemVer without the leading "v" (v1.0.0 -> 1.0.0).
+          CHART_VERSION="${RAW#v}"
+          if ! printf '%s' "$CHART_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid chart version '${RAW}' (from ${SOURCE}); expected SemVer such as 1.0.0 or v1.0.0"
+            exit 1
+          fi
+          # appVersion matches the Chart.yaml convention (no leading "v"), which is also
+          # the image tag published by images.yml (docker metadata {{version}}).
+          APP_VERSION="$CHART_VERSION"
+          echo "Version source: ${SOURCE}"
+          echo "Chart version:  ${CHART_VERSION}"
+          echo "App version:    ${APP_VERSION}"
+          echo "Dry run:        ${DRY_RUN}"
+          {
+            echo "chart_version=${CHART_VERSION}"
+            echo "app_version=${APP_VERSION}"
+            echo "dry_run=${DRY_RUN}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Package Helm chart
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/chart
+          helm package "$CHART_DIR" \
+            --version "${{ steps.version.outputs.chart_version }}" \
+            --app-version "${{ steps.version.outputs.app_version }}" \
+            --destination /tmp/chart
+          PKG="/tmp/chart/rolloutguard-${{ steps.version.outputs.chart_version }}.tgz"
+          test -s "$PKG"
+          helm show chart "$PKG"
+          ls -l /tmp/chart
+
+      - name: Log in to GitHub Container Registry
+        if: steps.version.outputs.dry_run != 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push OCI Helm chart and capture digest
+        id: push
+        if: steps.version.outputs.dry_run != 'true'
+        run: |
+          set -euo pipefail
+          PKG="/tmp/chart/rolloutguard-${{ steps.version.outputs.chart_version }}.tgz"
+          helm push "$PKG" "$OCI_REPO" 2>&1 | tee /tmp/chart/push.log
+          DIGEST="$(grep -Eo 'sha256:[0-9a-f]{64}' /tmp/chart/push.log | tail -n1 || true)"
+          if [ -z "$DIGEST" ]; then
+            echo "::error::Could not find the pushed chart digest in helm push output"
+            exit 1
+          fi
+          echo "Pushed ${CHART_REF}:${{ steps.version.outputs.chart_version }}@${DIGEST}"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign chart digest with keyless Cosign
+        if: steps.version.outputs.dry_run != 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          echo "Signing ${CHART_REF}@${DIGEST}"
+          cosign sign --yes "${CHART_REF}@${DIGEST}"
+
+      - name: Verify keyless signature
+        if: steps.version.outputs.dry_run != 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign verify "${CHART_REF}@${DIGEST}" \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/\\.github/workflows/helm-chart\\.yml@refs/(heads/.+|tags/v.*)$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com

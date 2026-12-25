@@ -77,6 +77,18 @@ jobs:
         run: helm lint deploy/helm/rolloutguard --strict
       - name: Render Helm chart (default values)
         run: helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system > /dev/null
+      - name: Package Helm chart and verify the .tgz archive
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/helm-pkg
+          mkdir -p /tmp/helm-pkg
+          helm package deploy/helm/rolloutguard --destination /tmp/helm-pkg
+          VERSION="$(awk '/^version:/ {print $2; exit}' deploy/helm/rolloutguard/Chart.yaml | tr -d '"')"
+          PKG="/tmp/helm-pkg/rolloutguard-${VERSION}.tgz"
+          test -s "$PKG"
+          tar -tzf "$PKG" | grep -qx 'rolloutguard/Chart.yaml'
+          helm show chart "$PKG"
+          ls -l /tmp/helm-pkg
       - name: Lint & render Helm chart (HA + webhooks + cert-manager + ServiceMonitor + Grafana dashboard)
         run: |
           helm lint deploy/helm/rolloutguard --strict             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true             --set grafanaDashboard.enabled=true
