@@ -21,6 +21,19 @@ rbac:
 leaderElection:
   enabled: true
 
+controller:
+  # Maximum number of CanaryRollouts reconciled concurrently (--max-concurrent-reconciles).
+  maxConcurrentReconciles: 4
+
+# Optional OpenTelemetry distributed tracing exported over OTLP/HTTP (collector port 4318).
+telemetry:
+  # OTLP/HTTP endpoint, e.g. "http://otel-collector:4318". Empty disables tracing.
+  otlpEndpoint: ""
+  # Send spans over plain HTTP instead of TLS (an "http://" endpoint is always treated as insecure).
+  insecure: false
+  # Fraction of root traces sampled, between 0 and 1.
+  sampleRatio: 1.0
+
 metrics:
   bindAddress: ":8080"
   port: 8080

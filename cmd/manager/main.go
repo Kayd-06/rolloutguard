@@ -17,8 +17,11 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
+	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -34,6 +37,7 @@ import (
 	"github.com/Kayd-06/rolloutguard/internal/analysis"
 	"github.com/Kayd-06/rolloutguard/internal/controller"
 	"github.com/Kayd-06/rolloutguard/internal/notify"
+	"github.com/Kayd-06/rolloutguard/internal/telemetry"
 	"github.com/Kayd-06/rolloutguard/internal/traffic"
 	webhookv1alpha1 "github.com/Kayd-06/rolloutguard/internal/webhook/v1alpha1"
 )
@@ -57,6 +61,10 @@ func main() {
 	var enableWebhooks bool
 	var webhookPort int
 	var webhookCertDir string
+	var otelEndpoint string
+	var otelInsecure bool
+	var otelSampleRatio float64
+	var maxConcurrentReconciles int
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metrics endpoint binds to. Use 0 to disable.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -67,6 +75,13 @@ func main() {
 	flag.IntVar(&webhookPort, "webhook-port", 9443, "The port that the admission webhook server serves on.")
 	flag.StringVar(&webhookCertDir, "webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs",
 		"The directory containing TLS certificates (tls.crt and tls.key) for the admission webhook server.")
+	flag.StringVar(&otelEndpoint, "otel-endpoint", "",
+		"OTLP/HTTP collector endpoint for OpenTelemetry traces (host:port or http(s)://host:port, e.g. http://otel-collector:4318). "+
+			"Empty disables tracing. Falls back to OTEL_EXPORTER_OTLP_ENDPOINT when unset.")
+	flag.BoolVar(&otelInsecure, "otel-insecure", false, "Export OpenTelemetry traces over plain HTTP instead of TLS.")
+	flag.Float64Var(&otelSampleRatio, "otel-sample-ratio", 1.0, "Fraction of root traces to sample, between 0 and 1.")
+	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 4,
+		"Maximum number of CanaryRollouts reconciled concurrently.")
 
 	opts := zap.Options{
 		Development: false,
@@ -75,6 +90,31 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	if maxConcurrentReconciles < 1 {
+		setupLog.Error(nil, "--max-concurrent-reconciles must be at least 1", "value", maxConcurrentReconciles)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(otelEndpoint) == "" {
+		otelEndpoint = os.Getenv(telemetry.EnvEndpoint)
+	}
+	shutdownTracing, err := telemetry.Setup(context.Background(), telemetry.Config{
+		Endpoint:    otelEndpoint,
+		Insecure:    otelInsecure,
+		SampleRatio: otelSampleRatio,
+		ServiceName: telemetry.DefaultServiceName,
+	})
+	if err != nil {
+		setupLog.Error(err, "unable to set up OpenTelemetry tracing")
+		os.Exit(1)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(shutdownCtx); err != nil {
+			setupLog.Error(err, "failed to shut down OpenTelemetry tracing")
+		}
+	}()
 
 	mgrOpts := ctrl.Options{
 		Scheme: scheme,
@@ -106,12 +146,13 @@ func main() {
 	}
 
 	if err = (&controller.CanaryRolloutReconciler{
-		Client:   mgr.GetClient(),
-		Notifier: dispatcher,
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("rolloutguard-controller"),
-		Router:   traffic.NewHybridRouter(mgr.GetClient(), controller.NewReplicaTrafficRouter(mgr.GetClient())),
-		Analyzer: analysis.NewTemplateAnalyzer(mgr.GetClient()),
+		Client:                  mgr.GetClient(),
+		Notifier:                dispatcher,
+		Scheme:                  mgr.GetScheme(),
+		Recorder:                mgr.GetEventRecorder("rolloutguard-controller"),
+		Router:                  traffic.NewHybridRouter(mgr.GetClient(), controller.NewReplicaTrafficRouter(mgr.GetClient())),
+		Analyzer:                analysis.NewTemplateAnalyzer(mgr.GetClient()),
+		MaxConcurrentReconciles: maxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "CanaryRollout")
 		os.Exit(1)
@@ -137,7 +178,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting RolloutGuard manager", "webhooksEnabled", enableWebhooks, "leaderElection", enableLeaderElection)
+	setupLog.Info("starting RolloutGuard manager", "webhooksEnabled", enableWebhooks, "leaderElection", enableLeaderElection,
+		"maxConcurrentReconciles", maxConcurrentReconciles, "tracingEnabled", strings.TrimSpace(otelEndpoint) != "")
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)

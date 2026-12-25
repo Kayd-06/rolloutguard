@@ -288,6 +288,27 @@ docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=ro
 goreleaser check && goreleaser release --snapshot --clean   # local snapshot release of kubectl-rolloutguard
 ```
 
+### OpenTelemetry Distributed Tracing
+
+Tracing is disabled by default and adds no overhead until an OTLP endpoint is configured. When enabled, the manager exports spans over **OTLP/HTTP** (standard collector port `4318`, path `/v1/traces`) using a `ParentBased(TraceIDRatioBased(ratio))` sampler and the W3C `TraceContext` + `Baggage` propagators.
+
+| Manager flag | Helm value | Default | Description |
+| --- | --- | --- | --- |
+| `--otel-endpoint` | `telemetry.otlpEndpoint` | `""` | OTLP/HTTP collector endpoint (`host:port` or `http(s)://host:port`). Empty disables tracing; falls back to `OTEL_EXPORTER_OTLP_ENDPOINT`. |
+| `--otel-insecure` | `telemetry.insecure` | `false` | Use plain HTTP instead of TLS (an `http://` endpoint is always treated as insecure). |
+| `--otel-sample-ratio` | `telemetry.sampleRatio` | `1.0` | Fraction of root traces sampled, between 0 and 1. |
+| `--max-concurrent-reconciles` | `controller.maxConcurrentReconciles` | `4` | Maximum number of `CanaryRollout`s reconciled concurrently. |
+
+```bash
+helm upgrade --install rolloutguard deploy/helm/rolloutguard -n rolloutguard-system --create-namespace   --set telemetry.otlpEndpoint=http://otel-collector.observability:4318   --set telemetry.insecure=true   --set telemetry.sampleRatio=0.25
+```
+
+Each `CanaryRollout.Reconcile` starts a root span (attributes `rollout.namespace`, `rollout.name`, `rollout.phase`, `rollout.step_index`, `rollout.weight`; errors are recorded) with child spans for:
+
+- `traffic.SetWeight` / `traffic.Reset` (`traffic.backend`, `traffic.canary_weight`) and `traffic.HTTPRouteUpdate` (`httproute.namespace`, `httproute.name`) in `internal/traffic`.
+- `analysis.Evaluate` and per-template `analysis.EvaluateTemplate` (`analysis.template`, `analysis.provider`, `analysis.result`) in `internal/analysis`.
+- `notify.WebhookDispatch` and per-attempt `notify.WebhookAttempt` (`webhook.name`, `webhook.event`, `webhook.attempt`, `http.status_code`) in `internal/notify`. Deliveries run asynchronously, so the originating reconcile's span context is carried with each queued delivery to keep them in the same trace. Outgoing webhook requests carry the W3C `traceparent` (and `baggage`) headers so receivers can continue the trace.
+
 ## Benchmarks
 
 Measured with `go test -bench=. -benchmem -run=^$ ./internal/...` on `linux/amd64` (`Intel(R) Xeon(R) Processor`, `go1.27.3`):
@@ -298,6 +319,35 @@ Measured with `go test -bench=. -benchmem -run=^$ ./internal/...` on `linux/amd6
 | `BenchmarkGatewayRouteWeightUpdate` | `28.45 ns/op` | `8 B/op` | `2 allocs/op` |
 | `BenchmarkPromQLTemplateRender` | `5.50 µs/op` | `4,163 B/op` | `48 allocs/op` |
 | `BenchmarkReconcileProgressing` | `5.89 ms/op` | `3.76 MB/op` | `10,731 allocs/op` |
+
+### 100-Rollout Concurrent Scale Benchmark
+
+`internal/controller/scale_benchmark_test.go` runs a real `envtest` kube-apiserver with the `CanaryRolloutReconciler` (`MaxConcurrentReconciles: 8`), pre-creates a target Deployment and Service per rollout, then creates `N` `CanaryRollout`s concurrently (steps `20% -> 50% -> 100%`, no soak pause) and waits until all `N` reach `Succeeded`. `TestScaleHarnessSmoke` (`N=5`) runs in every `go test ./...`; the full `N=100` run is opt-in:
+
+```bash
+ROLLOUTGUARD_SCALE_TEST=1 go test -v -count=1 -run TestScale100ConcurrentRollouts ./internal/controller
+```
+
+Measured on `linux/amd64` (`Intel(R) Xeon(R) Processor`, 8 CPUs, `go1.27.3`):
+
+| Metric | Value |
+| --- | ---: |
+| Concurrent rollouts (N) | 100 |
+| MaxConcurrentReconciles | 8 |
+| Total convergence time | 3.426 s |
+| Total reconciles | 1,203 |
+| Reconcile errors | 0 |
+| Throughput | 351.2 reconciles/sec |
+| Reconcile latency p50 | 7.071 ms |
+| Reconcile latency p95 | 20.211 ms |
+| Reconcile latency p99 | 27.767 ms |
+| Reconcile latency max | 100.607 ms |
+| HeapAlloc (before -> after) | 4.22 MiB -> 8.95 MiB |
+| TotalAlloc during run | 154.57 MiB |
+| GC cycles during run | 30 |
+| Heap objects after | 83,499 |
+
+Convergence time runs from just before the concurrent `CanaryRollout` creation until all 100 report `Succeeded` (polled every 20 ms). Latency percentiles use the nearest-rank method over every reconcile recorded up to convergence. Heap figures come from `runtime.ReadMemStats` for the whole test process (including the controller-runtime client and cache), taken after a forced GC before creation and immediately after convergence.
 
 ## Testing & Local Development
 

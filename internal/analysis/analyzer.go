@@ -32,12 +32,30 @@ import (
 	"text/template"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	"github.com/Kayd-06/rolloutguard/internal/metrics"
 )
+
+// tracer emits SLO analysis spans. It is a no-op unless the manager configures OpenTelemetry.
+var tracer = otel.Tracer("github.com/Kayd-06/rolloutguard/internal/analysis")
+
+func resultLabel(res Result) string {
+	switch {
+	case res.Inconclusive:
+		return "inconclusive"
+	case res.Passed:
+		return "passed"
+	default:
+		return "failed"
+	}
+}
 
 const (
 	defaultHTTPTimeout       = 5 * time.Second
@@ -80,13 +98,29 @@ func NewTemplateAnalyzer(c client.Client) *TemplateAnalyzer {
 
 // Evaluate loads and evaluates every MetricTemplate referenced by rollout.Spec.Analysis.Templates.
 // When no templates are configured, it passes immediately.
-func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (Result, error) {
+func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (res Result, err error) {
 	if rollout == nil || rollout.Spec.Analysis == nil || len(rollout.Spec.Analysis.Templates) == 0 {
 		return Result{
 			Passed:  true,
 			Message: "no analysis templates configured",
 		}, nil
 	}
+
+	ctx, span := tracer.Start(ctx, "analysis.Evaluate", trace.WithAttributes(
+		attribute.String("rollout.namespace", rollout.Namespace),
+		attribute.String("rollout.name", rollout.Name),
+		attribute.Int("analysis.template_count", len(rollout.Spec.Analysis.Templates)),
+	))
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			span.SetAttributes(attribute.String("analysis.result", "error"))
+		} else {
+			span.SetAttributes(attribute.String("analysis.result", resultLabel(res)))
+		}
+		span.End()
+	}()
 
 	vars := BuildTemplateVars(rollout)
 	summaries := make([]string, 0, len(rollout.Spec.Analysis.Templates))
@@ -126,6 +160,11 @@ func (a *TemplateAnalyzer) evaluateTemplate(
 ) Result {
 	start := time.Now()
 	provider := string(tmpl.Spec.Provider)
+	ctx, span := tracer.Start(ctx, "analysis.EvaluateTemplate", trace.WithAttributes(
+		attribute.String("analysis.template", tmpl.Name),
+		attribute.String("analysis.provider", provider),
+	))
+	defer span.End()
 
 	var res Result
 	var metricResult string
@@ -141,6 +180,10 @@ func (a *TemplateAnalyzer) evaluateTemplate(
 	}
 
 	metrics.RecordAnalysis(provider, metricResult, time.Since(start))
+	span.SetAttributes(attribute.String("analysis.result", metricResult))
+	if metricResult == "error" {
+		span.SetStatus(codes.Error, res.Message)
+	}
 	return res
 }
 

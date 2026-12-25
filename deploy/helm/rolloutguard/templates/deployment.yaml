@@ -34,6 +34,16 @@ spec:
           args:
             - --metrics-bind-address={{ .Values.metrics.bindAddress }}
             - --health-probe-bind-address={{ .Values.healthProbe.bindAddress }}
+            - --max-concurrent-reconciles={{ with .Values.controller }}{{ .maxConcurrentReconciles | default 4 }}{{ else }}4{{ end }}
+            {{- with .Values.telemetry }}
+            {{- if .otlpEndpoint }}
+            - --otel-endpoint={{ .otlpEndpoint }}
+            {{- if .insecure }}
+            - --otel-insecure=true
+            {{- end }}
+            - --otel-sample-ratio={{ if hasKey . "sampleRatio" }}{{ .sampleRatio }}{{ else }}1.0{{ end }}
+            {{- end }}
+            {{- end }}
             {{- if or .Values.leaderElection.enabled (gt (int .Values.replicaCount) 1) }}
             - --leader-elect=true
             {{- end }}

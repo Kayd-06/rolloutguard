@@ -22,6 +22,10 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,6 +36,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -77,6 +82,9 @@ const (
 	shortRequeueDelay       = 10 * time.Millisecond
 )
 
+// tracer emits reconciliation spans. It is a no-op unless the manager configures OpenTelemetry.
+var tracer = otel.Tracer("github.com/Kayd-06/rolloutguard/internal/controller")
+
 // CanaryRolloutReconciler reconciles a CanaryRollout object through its progressive delivery state machine.
 type CanaryRolloutReconciler struct {
 	client.Client
@@ -88,6 +96,8 @@ type CanaryRolloutReconciler struct {
 	AnalysisInterval time.Duration
 	// Notifier optionally delivers lifecycle webhook notifications. Nil disables notifications.
 	Notifier notify.Notifier
+	// MaxConcurrentReconciles bounds concurrent reconciles. Values <= 0 keep the controller-runtime default (1).
+	MaxConcurrentReconciles int
 }
 
 // +kubebuilder:rbac:groups=rollout.kayd.dev,resources=canaryrollouts,verbs=get;list;watch;create;update;patch;delete
@@ -103,16 +113,38 @@ type CanaryRolloutReconciler struct {
 // Reconcile drives a CanaryRollout through:
 // Initializing -> Progressing -> Analyzing -> Promoting -> Succeeded
 // and RollingBack -> Degraded on abort or SLO failure budget exhaustion.
-func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	ctx, span := tracer.Start(ctx, "CanaryRollout.Reconcile", trace.WithAttributes(
+		attribute.String("rollout.namespace", req.Namespace),
+		attribute.String("rollout.name", req.Name),
+	))
+	var rollout rolloutv1alpha1.CanaryRollout
+	loaded := false
+	defer func() {
+		if loaded {
+			span.SetAttributes(
+				attribute.String("rollout.phase", string(rollout.Status.Phase)),
+				attribute.Int("rollout.step_index", int(rollout.Status.CurrentStepIndex)),
+				attribute.Int("rollout.weight", int(rollout.Status.CurrentWeight)),
+			)
+		}
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+
 	log := logf.FromContext(ctx)
 
-	var rollout rolloutv1alpha1.CanaryRollout
 	if err := r.Get(ctx, req.NamespacedName, &rollout); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
+
+	loaded = true
 
 	// Handle deletion via finalizer.
 	if !rollout.DeletionTimestamp.IsZero() {
@@ -987,9 +1019,12 @@ func (r *CanaryRolloutReconciler) recordEvent(rollout *rolloutv1alpha1.CanaryRol
 
 // SetupWithManager registers the CanaryRolloutReconciler with the controller-runtime Manager.
 func (r *CanaryRolloutReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&rolloutv1alpha1.CanaryRollout{}).
 		Owns(&appsv1.Deployment{}).
-		Named("canaryrollout").
-		Complete(r)
+		Named("canaryrollout")
+	if r.MaxConcurrentReconciles > 0 {
+		builder = builder.WithOptions(controller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles})
+	}
+	return builder.Complete(r)
 }

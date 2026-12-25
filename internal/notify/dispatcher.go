@@ -32,6 +32,11 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -105,7 +110,13 @@ type delivery struct {
 	namespace string
 	event     rolloutv1alpha1.NotificationEvent
 	body      []byte
+	// parent carries the SpanContext of the reconcile that enqueued the delivery, so the
+	// asynchronous dispatch span is linked as a child of the originating reconcile span.
+	parent trace.SpanContext
 }
+
+// tracer emits webhook dispatch spans. It is a no-op unless the manager configures OpenTelemetry.
+var tracer = otel.Tracer("github.com/Kayd-06/rolloutguard/internal/notify")
 
 // Dispatcher is an asynchronous, bounded HTTP webhook Notifier.
 // It implements manager.Runnable so its workers run for the lifetime of the controller manager.
@@ -210,7 +221,13 @@ func (d *Dispatcher) Notify(ctx context.Context, rollout *rolloutv1alpha1.Canary
 		if !Subscribes(wh, event) {
 			continue
 		}
-		job := delivery{webhook: *wh.DeepCopy(), namespace: rollout.Namespace, event: event, body: body}
+		job := delivery{
+			webhook:   *wh.DeepCopy(),
+			namespace: rollout.Namespace,
+			event:     event,
+			body:      body,
+			parent:    trace.SpanContextFromContext(ctx),
+		}
 
 		d.mu.RLock()
 		switch {
@@ -281,12 +298,24 @@ func (d *Dispatcher) deliver(ctx context.Context, job delivery) {
 	log := logf.FromContext(ctx).WithValues("webhook", job.webhook.Name, "event", job.event, "namespace", job.namespace)
 	timeout := webhookTimeout(job.webhook)
 
+	if job.parent.IsValid() {
+		ctx = trace.ContextWithSpanContext(ctx, job.parent)
+	}
+	ctx, span := tracer.Start(ctx, "notify.WebhookDispatch", trace.WithSpanKind(trace.SpanKindProducer), trace.WithAttributes(
+		attribute.String("webhook.name", job.webhook.Name),
+		attribute.String("webhook.event", string(job.event)),
+		attribute.String("rollout.namespace", job.namespace),
+	))
+	defer span.End()
+
 	var signingKey []byte
 	if ref := job.webhook.SecretRef; ref != nil {
 		key, err := d.signingKey(ctx, job.namespace, ref, timeout)
 		if err != nil {
 			metrics.RecordWebhookDelivery(string(job.event), metrics.WebhookDeliveryError)
 			log.Error(err, "failed to resolve webhook signing secret; not sending unsigned delivery")
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "signing secret unavailable")
 			return
 		}
 		signingKey = key
@@ -294,10 +323,13 @@ func (d *Dispatcher) deliver(ctx context.Context, job delivery) {
 
 	deliveryID := newDeliveryID()
 	var lastErr error
+	attempts := 0
 	for attempt := 1; attempt <= d.maxAttempts; attempt++ {
-		retryable, err := d.post(ctx, job, signingKey, deliveryID, timeout)
+		attempts = attempt
+		retryable, err := d.post(ctx, job, signingKey, deliveryID, timeout, attempt)
 		if err == nil {
 			metrics.RecordWebhookDelivery(string(job.event), metrics.WebhookDeliverySuccess)
+			span.SetAttributes(attribute.Int("webhook.attempts", attempts))
 			return
 		}
 		lastErr = err
@@ -311,6 +343,11 @@ func (d *Dispatcher) deliver(ctx context.Context, job delivery) {
 	}
 	metrics.RecordWebhookDelivery(string(job.event), metrics.WebhookDeliveryError)
 	log.Error(lastErr, "webhook notification delivery failed")
+	span.SetAttributes(attribute.Int("webhook.attempts", attempts))
+	if lastErr != nil {
+		span.RecordError(lastErr)
+		span.SetStatus(codes.Error, lastErr.Error())
+	}
 }
 
 func (d *Dispatcher) post(
@@ -319,7 +356,21 @@ func (d *Dispatcher) post(
 	signingKey []byte,
 	deliveryID string,
 	timeout time.Duration,
-) (bool, error) {
+	attempt int,
+) (retryable bool, err error) {
+	ctx, span := tracer.Start(ctx, "notify.WebhookAttempt", trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
+		attribute.String("webhook.name", job.webhook.Name),
+		attribute.String("webhook.event", string(job.event)),
+		attribute.Int("webhook.attempt", attempt),
+	))
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -334,6 +385,8 @@ func (d *Dispatcher) post(
 	if signingKey != nil {
 		req.Header.Set(HeaderSignature, Sign(signingKey, job.body))
 	}
+	// Propagate W3C trace context (traceparent/tracestate) and baggage to the receiver.
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
@@ -342,6 +395,7 @@ func (d *Dispatcher) post(
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 
+	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return false, nil
 	}
