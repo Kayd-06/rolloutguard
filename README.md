@@ -28,6 +28,28 @@ Initializing ─► Progressing ─► Analyzing ─► Promoting ─► Succeed
                      └──(abort / SLO failure)──► RollingBack ─► Degraded
 ```
 
+## CLI Plugin (`kubectl rolloutguard`)
+
+Build or install the `kubectl` plugin:
+
+```bash
+make build-cli          # builds bin/kubectl-rolloutguard
+make install-cli        # installs to $(go env GOPATH)/bin for `kubectl rolloutguard`
+```
+
+Common commands:
+
+```bash
+kubectl rolloutguard list -A
+kubectl rolloutguard status sample-api-rollout -w --exit-on-complete
+kubectl rolloutguard pause sample-api-rollout
+kubectl rolloutguard resume sample-api-rollout
+kubectl rolloutguard promote sample-api-rollout          # advance one step
+kubectl rolloutguard promote sample-api-rollout --full   # promote immediately to 100%
+kubectl rolloutguard abort sample-api-rollout
+kubectl rolloutguard version
+```
+
 ## Roadmap
 
 - **PR #1 (Core Operator):** `CanaryRollout` and `MetricTemplate` CRDs, core reconciliation state machine, replica-ratio traffic router, finalizer cleanup, `envtest` integration tests, and CI.

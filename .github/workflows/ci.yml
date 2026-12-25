@@ -35,6 +35,11 @@ jobs:
           cache: true
       - name: Run go vet
         run: go vet ./...
+      - name: Build manager and kubectl-rolloutguard CLI binaries
+        run: |
+          go build -o /tmp/rolloutguard-manager ./cmd/manager
+          go build -o /tmp/kubectl-rolloutguard ./cmd/kubectl-rolloutguard
+          /tmp/kubectl-rolloutguard version
       - name: Install controller-gen
         run: go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
       - name: Regenerate deepcopy, CRDs, RBAC, and webhook manifests
