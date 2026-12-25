@@ -82,6 +82,15 @@ var (
 		},
 		[]string{"provider"},
 	)
+
+	// WebhookDeliveriesTotal counts notification webhook deliveries by lifecycle event and result.
+	WebhookDeliveriesTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "rolloutguard_webhook_deliveries_total",
+			Help: "Total number of notification webhook deliveries by event and result (success or error).",
+		},
+		[]string{"event", "result"},
+	)
 )
 
 func init() {
@@ -91,6 +100,7 @@ func init() {
 		RollbacksTotal,
 		AnalysisEvaluationsTotal,
 		AnalysisDurationSeconds,
+		WebhookDeliveriesTotal,
 	)
 }
 
@@ -126,4 +136,15 @@ func RecordRollback(namespace, rollout, reason string) {
 func RecordAnalysis(provider, result string, duration time.Duration) {
 	AnalysisEvaluationsTotal.WithLabelValues(provider, result).Inc()
 	AnalysisDurationSeconds.WithLabelValues(provider).Observe(duration.Seconds())
+}
+
+// Webhook delivery result labels for WebhookDeliveriesTotal.
+const (
+	WebhookDeliverySuccess = "success"
+	WebhookDeliveryError   = "error"
+)
+
+// RecordWebhookDelivery increments the webhook delivery counter for an event and result ("success" or "error").
+func RecordWebhookDelivery(event, result string) {
+	WebhookDeliveriesTotal.WithLabelValues(event, result).Inc()
 }

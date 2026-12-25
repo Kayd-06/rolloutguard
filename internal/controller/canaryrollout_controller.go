@@ -38,6 +38,7 @@ import (
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	"github.com/Kayd-06/rolloutguard/internal/analysis"
 	"github.com/Kayd-06/rolloutguard/internal/metrics"
+	"github.com/Kayd-06/rolloutguard/internal/notify"
 	"github.com/Kayd-06/rolloutguard/internal/traffic"
 )
 
@@ -85,6 +86,8 @@ type CanaryRolloutReconciler struct {
 	Analyzer         Analyzer
 	Clock            func() time.Time
 	AnalysisInterval time.Duration
+	// Notifier optionally delivers lifecycle webhook notifications. Nil disables notifications.
+	Notifier notify.Notifier
 }
 
 // +kubebuilder:rbac:groups=rollout.kayd.dev,resources=canaryrollouts,verbs=get;list;watch;create;update;patch;delete
@@ -95,6 +98,7 @@ type CanaryRolloutReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 
 // Reconcile drives a CanaryRollout through:
 // Initializing -> Progressing -> Analyzing -> Promoting -> Succeeded
@@ -159,6 +163,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.InconclusiveChecks = 0
 		rollout.Status.LastAnalysisMessage = ""
 		rollout.Status.StepStartedAt = nil
+		delete(rollout.Annotations, RolloutStartedAtAnnotation)
 		clearManualGate(&rollout, "NewRolloutStarted", "Starting new rollout cycle")
 		rollout.Status.CanaryImage = rollout.Spec.CanaryImage
 		rollout.Status.ObservedGeneration = rollout.Generation
@@ -167,6 +172,16 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		setCondition(&rollout, ConditionProgressing, metav1.ConditionTrue, "NewRolloutStarted", "Starting new rollout cycle")
 		r.recordEvent(&rollout, corev1.EventTypeNormal, "NewRolloutStarted",
 			fmt.Sprintf("Starting new canary rollout for image %s", rollout.Spec.CanaryImage))
+		// Persist the cleared cycle-start marker (metadata) before resetting status.
+		// Update returns the server object, whose status is still terminal, so keep the reset status.
+		resetStatus := rollout.Status
+		if err := r.Update(ctx, &rollout); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		rollout.Status = resetStatus
 		if res, err := r.updateStatus(ctx, &rollout); err != nil || res.RequeueAfter > 0 {
 			return res, err
 		}
@@ -277,7 +292,9 @@ func (r *CanaryRolloutReconciler) reconcileManualPromote(
 		clearManualGate(rollout, "ManualPromote", "Manual approval granted; advancing to next step")
 		setCondition(rollout, ConditionPaused, metav1.ConditionFalse, "ManualPromote", "Unpaused for step promotion")
 		setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "ManualPromote", "Manual step promotion requested")
+		promotedStep := false
 		if rollout.Status.Phase == rolloutv1alpha1.PhaseAnalyzing {
+			promotedStep = true
 			metrics.RecordStepPromotion(rollout.Namespace, rollout.Name)
 			rollout.Status.CurrentStepIndex++
 			rollout.Status.StepStartedAt = nil
@@ -289,6 +306,17 @@ func (r *CanaryRolloutReconciler) reconcileManualPromote(
 		}
 		rollout.Status.ObservedGeneration = rollout.Generation
 		r.recordEvent(rollout, corev1.EventTypeNormal, "ManualPromote", "Manual step promotion requested; advancing to next step")
+		if promotedStep {
+			rollout.Status.ObservedGeneration = rollout.Generation
+			if res, err := r.updateStatusNotifying(ctx, rollout, lifecycleNotification{
+				event:   rolloutv1alpha1.EventStepPromoted,
+				reason:  "ManualPromote",
+				message: fmt.Sprintf("Manual approval advanced the rollout to step index %d", rollout.Status.CurrentStepIndex),
+			}); err != nil || res.RequeueAfter > 0 {
+				return res, err
+			}
+			return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+		}
 	default:
 		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 	}
@@ -374,6 +402,13 @@ func (r *CanaryRolloutReconciler) reconcileInitializing(
 		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 	}
 
+	if rollout.Annotations[RolloutStartedAtAnnotation] == "" {
+		if _, err := r.markRolloutCycleStart(ctx, rollout); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
+	}
+
 	if _, err := r.ensureCanaryDeployment(ctx, rollout, stable); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -395,7 +430,11 @@ func (r *CanaryRolloutReconciler) reconcileInitializing(
 	r.recordEvent(rollout, corev1.EventTypeNormal, "RolloutInitialized",
 		fmt.Sprintf("Initialized canary Deployment %s with image %s", CanaryDeploymentName(rollout.Name), rollout.Spec.CanaryImage))
 
-	if res, err := r.updateStatus(ctx, rollout); err != nil || res.RequeueAfter > 0 {
+	if res, err := r.updateStatusNotifying(ctx, rollout, lifecycleNotification{
+		event:   rolloutv1alpha1.EventRolloutStarted,
+		reason:  "Initialized",
+		message: fmt.Sprintf("Started canary rollout of %s (stable image %s)", rollout.Spec.CanaryImage, stableImage),
+	}); err != nil || res.RequeueAfter > 0 {
 		return res, err
 	}
 	return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
@@ -540,7 +579,11 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 			setCondition(rollout, ConditionProgressing, metav1.ConditionFalse, "WaitingForApproval",
 				fmt.Sprintf("Waiting for manual approval at step %d/%d (%d%%)", rollout.Status.CurrentStepIndex+1, len(rollout.Spec.Steps), step.SetWeight))
 			r.recordEvent(rollout, corev1.EventTypeNormal, "ManualGateWaiting", gateMsg)
-			if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+			if res, uerr := r.updateStatusNotifying(ctx, rollout, lifecycleNotification{
+				event:   rolloutv1alpha1.EventManualGateWaiting,
+				reason:  "WaitingForApproval",
+				message: gateMsg,
+			}); uerr != nil || res.RequeueAfter > 0 {
 				return res, uerr
 			}
 		}
@@ -564,7 +607,11 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		rollout.Status.Phase = rolloutv1alpha1.PhaseProgressing
 	}
 
-	if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+	if res, uerr := r.updateStatusNotifying(ctx, rollout, lifecycleNotification{
+		event:   rolloutv1alpha1.EventStepPromoted,
+		reason:  "StepPromoted",
+		message: fmt.Sprintf("Promoted past step %d; now at step index %d", rollout.Status.CurrentStepIndex-1, rollout.Status.CurrentStepIndex),
+	}); uerr != nil || res.RequeueAfter > 0 {
 		return res, uerr
 	}
 	return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
@@ -599,6 +646,7 @@ func (r *CanaryRolloutReconciler) reconcilePromoting(
 		return ctrl.Result{}, err
 	}
 
+	previousStableImage := rollout.Status.StableImage
 	rollout.Status.Phase = rolloutv1alpha1.PhaseSucceeded
 	rollout.Status.CurrentWeight = 100
 	rollout.Status.StableImage = rollout.Spec.CanaryImage
@@ -611,10 +659,15 @@ func (r *CanaryRolloutReconciler) reconcilePromoting(
 	setCondition(rollout, ConditionProgressing, metav1.ConditionFalse, "RolloutSucceeded", "Canary rollout completed")
 	setCondition(rollout, ConditionDegraded, metav1.ConditionFalse, "RolloutSucceeded", "Rollout completed cleanly")
 	setCondition(rollout, ConditionPaused, metav1.ConditionFalse, "RolloutSucceeded", "Rollout completed")
-	r.recordEvent(rollout, corev1.EventTypeNormal, "RolloutSucceeded",
-		fmt.Sprintf("Promoted Deployment %s to %s", stable.Name, rollout.Spec.CanaryImage))
+	completedMsg := fmt.Sprintf("Promoted Deployment %s to %s", stable.Name, rollout.Spec.CanaryImage)
+	r.recordEvent(rollout, corev1.EventTypeNormal, "RolloutSucceeded", completedMsg)
+	r.recordHistory(ctx, rollout, rolloutv1alpha1.OutcomeCompleted, previousStableImage, "RolloutSucceeded", completedMsg)
 
-	return r.updateStatus(ctx, rollout)
+	return r.updateStatusNotifying(ctx, rollout, lifecycleNotification{
+		event:   rolloutv1alpha1.EventRolloutCompleted,
+		reason:  "RolloutSucceeded",
+		message: completedMsg,
+	})
 }
 
 func (r *CanaryRolloutReconciler) reconcileRollingBack(
@@ -659,9 +712,13 @@ func (r *CanaryRolloutReconciler) reconcileRollingBack(
 
 	reason := "AnalysisFailed"
 	msg := fmt.Sprintf("Rolled back to stable image %s after %d failed checks", rollout.Status.StableImage, rollout.Status.FailedChecks)
+	outcome := rolloutv1alpha1.OutcomeRolledBack
+	notifyEvent := rolloutv1alpha1.EventRolloutRolledBack
 	if rollout.Spec.Abort {
 		reason = "RolloutAborted"
 		msg = fmt.Sprintf("Rolled back to stable image %s due to manual abort", rollout.Status.StableImage)
+		outcome = rolloutv1alpha1.OutcomeAborted
+		notifyEvent = rolloutv1alpha1.EventRolloutAborted
 	}
 
 	setCondition(rollout, ConditionReady, metav1.ConditionFalse, reason, msg)
@@ -669,8 +726,13 @@ func (r *CanaryRolloutReconciler) reconcileRollingBack(
 	setCondition(rollout, ConditionDegraded, metav1.ConditionTrue, reason, msg)
 	setCondition(rollout, ConditionPaused, metav1.ConditionFalse, reason, "Rollout rolled back")
 	r.recordEvent(rollout, corev1.EventTypeWarning, "RolloutRolledBack", msg)
+	r.recordHistory(ctx, rollout, outcome, rollout.Status.StableImage, reason, msg)
 
-	return r.updateStatus(ctx, rollout)
+	return r.updateStatusNotifying(ctx, rollout, lifecycleNotification{
+		event:   notifyEvent,
+		reason:  reason,
+		message: msg,
+	})
 }
 
 func (r *CanaryRolloutReconciler) ensureCanaryDeployment(

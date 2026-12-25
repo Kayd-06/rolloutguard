@@ -33,6 +33,7 @@ import (
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	"github.com/Kayd-06/rolloutguard/internal/analysis"
 	"github.com/Kayd-06/rolloutguard/internal/controller"
+	"github.com/Kayd-06/rolloutguard/internal/notify"
 	"github.com/Kayd-06/rolloutguard/internal/traffic"
 	webhookv1alpha1 "github.com/Kayd-06/rolloutguard/internal/webhook/v1alpha1"
 )
@@ -98,8 +99,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	dispatcher := notify.NewDispatcher(mgr.GetAPIReader(), notify.Options{})
+	if err := mgr.Add(dispatcher); err != nil {
+		setupLog.Error(err, "unable to add webhook notification dispatcher")
+		os.Exit(1)
+	}
+
 	if err = (&controller.CanaryRolloutReconciler{
 		Client:   mgr.GetClient(),
+		Notifier: dispatcher,
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("rolloutguard-controller"),
 		Router:   traffic.NewHybridRouter(mgr.GetClient(), controller.NewReplicaTrafficRouter(mgr.GetClient())),

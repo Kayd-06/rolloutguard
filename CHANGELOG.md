@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **HMAC-Signed Webhook Alerts & Rollout Revision History (#10):**
+  - Added optional `spec.notifications.webhooks` (`name`, `url`, optional `secretRef`, optional `events`, `timeoutSeconds` default 5, max 30) to `CanaryRollout`. A new asynchronous `internal/notify` dispatcher POSTs JSON lifecycle payloads (`RolloutStarted`, `StepPromoted`, `ManualGateWaiting`, `RolloutCompleted`, `RolloutRolledBack`, `RolloutAborted`) with `X-RolloutGuard-Event`, `X-RolloutGuard-Delivery`, and, when `secretRef` is set, `X-RolloutGuard-Signature-256: sha256=<hex HMAC-SHA256>` over the raw body. Deliveries run on a bounded worker pool, retry up to 3 times on 5xx/transport errors (never on 4xx), and are counted in `rolloutguard_webhook_deliveries_total{event,result}`. Notifications fire only once per persisted state transition.
+  - Added optional `spec.revisionHistoryLimit` (default 10, range 1-50) and `status.history` recording each terminal rollout cycle (`revision`, `image`, `previousImage`, `outcome`, `startedAt`, `finishedAt`, `finalStepIndex`, `reason`, `message`) idempotently, trimmed to the most recent entries.
+  - Added the `kubectl rolloutguard history <name> [-n <ns>] [-o table|json|yaml]` subcommand with a clean empty-state message.
+  - Updated admission webhooks to default `revisionHistoryLimit` (10) and webhook `timeoutSeconds` (5), and to validate history limits, webhook names (non-empty, unique), http/https URLs, event names, `secretRef`, and timeouts.
+  - Granted the controller read-only `get` on `secrets` (signing keys are read through the uncached API reader) and synced CRDs to the Helm chart.
+
 - **Gateway API Header-Based Canary Routing & Manual Approval Gates (#9):**
   - Added optional `spec.trafficRouting.headerRouting` (`headerName`, `headerValue`, `matchType: Exact|RegularExpression`) to `CanaryRollout`. `GatewayAPIRouter` idempotently prepends a managed `rolloutguard-canary-header` `HTTPRouteRule` routing 100% of header-matched requests to the canary Service (preserving base path matches and user-defined rules), keeps at least 1 canary replica running during `0%` dark-launch steps, and cleanly removes the managed rule on promotion, rollback, or finalizer cleanup.
   - Added optional `spec.steps[].manualGate` and `status.waitingForApproval` (plus `ManualGate` condition and `ManualGateWaiting` Event) so steps hold indefinitely once any soak pause and SLO checks pass until unlocked via `kubectl rolloutguard promote <name>` (`step` or `full`), while continuing to evaluate SLOs and honoring `abort` immediately.
