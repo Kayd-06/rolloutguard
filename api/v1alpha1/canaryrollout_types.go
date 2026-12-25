@@ -58,6 +58,12 @@ type CanaryStep struct {
 	// When omitted or zero, the step advances as soon as analysis passes.
 	// +optional
 	Pause *metav1.Duration `json:"pause,omitempty"`
+
+	// ManualGate holds the rollout indefinitely at this step once any configured soak pause
+	// and SLO analysis pass, waiting for explicit operator promotion via
+	// `kubectl rolloutguard promote <name>` (or annotation `rollout.kayd.dev/promote: step|full`).
+	// +optional
+	ManualGate bool `json:"manualGate,omitempty"`
 }
 
 // HTTPRouteRef references a Gateway API HTTPRoute used for weighted traffic shifting.
@@ -69,6 +75,35 @@ type HTTPRouteRef struct {
 	// Namespace of the HTTPRoute resource. Defaults to the CanaryRollout namespace.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
+}
+
+// HeaderMatchType specifies how an HTTP header value is matched for canary routing.
+// +kubebuilder:validation:Enum=Exact;RegularExpression
+type HeaderMatchType string
+
+const (
+	// HeaderMatchExact matches the HTTP header value exactly (default).
+	HeaderMatchExact HeaderMatchType = "Exact"
+	// HeaderMatchRegularExpression matches the HTTP header value using a regular expression.
+	HeaderMatchRegularExpression HeaderMatchType = "RegularExpression"
+)
+
+// HeaderRoutingSpec configures Gateway API HTTP header-based canary routing.
+// When configured, requests carrying the matching header are routed 100% to the canary
+// Service while normal public traffic follows the weighted split (including 0% dark launches).
+type HeaderRoutingSpec struct {
+	// HeaderName is the HTTP header name to match (for example, "X-Canary").
+	// +kubebuilder:validation:MinLength=1
+	HeaderName string `json:"headerName"`
+
+	// HeaderValue is the expected header value (or regex pattern when MatchType is RegularExpression).
+	// +kubebuilder:validation:MinLength=1
+	HeaderValue string `json:"headerValue"`
+
+	// MatchType specifies how HeaderValue is matched: Exact (default) or RegularExpression.
+	// +kubebuilder:default=Exact
+	// +optional
+	MatchType HeaderMatchType `json:"matchType,omitempty"`
 }
 
 // TrafficRoutingSpec configures how traffic is split between stable and canary workloads.
@@ -87,6 +122,12 @@ type TrafficRoutingSpec struct {
 	// Defaults to "<rollout-name>-canary" when omitted.
 	// +optional
 	CanaryServiceName string `json:"canaryServiceName,omitempty"`
+
+	// HeaderRouting optionally routes requests matching an HTTP header directly to the canary
+	// Service (100% weight), enabling QA testing and dark launches at 0% public traffic weight.
+	// Requires HTTPRouteRef to be set.
+	// +optional
+	HeaderRouting *HeaderRoutingSpec `json:"headerRouting,omitempty"`
 }
 
 // MetricTemplateRef references a MetricTemplate used as an SLO gate during analysis.
@@ -190,6 +231,11 @@ type CanaryRolloutStatus struct {
 	// LastAnalysisMessage records a human-readable summary of the most recent SLO analysis evaluation.
 	// +optional
 	LastAnalysisMessage string `json:"lastAnalysisMessage,omitempty"`
+
+	// WaitingForApproval is true when the rollout is held at a step's manual approval gate
+	// awaiting `kubectl rolloutguard promote`.
+	// +optional
+	WaitingForApproval bool `json:"waitingForApproval,omitempty"`
 
 	// Conditions represent the latest available observations of the rollout's state.
 	// +listType=map

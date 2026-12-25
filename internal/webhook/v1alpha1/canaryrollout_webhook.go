@@ -20,6 +20,8 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,13 +55,17 @@ type CanaryRolloutCustomDefaulter struct{}
 
 var _ admission.Defaulter[*rolloutv1alpha1.CanaryRollout] = &CanaryRolloutCustomDefaulter{}
 
-// Default mutates a CanaryRollout with default failure limits and intermediate step soak pauses.
+// Default mutates a CanaryRollout with default failure limits, header match type, and intermediate step soak pauses.
 func (d *CanaryRolloutCustomDefaulter) Default(_ context.Context, obj *rolloutv1alpha1.CanaryRollout) error {
 	if obj.Spec.Analysis != nil && len(obj.Spec.Analysis.Templates) > 0 && obj.Spec.Analysis.FailureLimit <= 0 {
 		obj.Spec.Analysis.FailureLimit = defaultAnalysisFailureLimit
 	}
+	if obj.Spec.TrafficRouting != nil && obj.Spec.TrafficRouting.HeaderRouting != nil &&
+		obj.Spec.TrafficRouting.HeaderRouting.MatchType == "" {
+		obj.Spec.TrafficRouting.HeaderRouting.MatchType = rolloutv1alpha1.HeaderMatchExact
+	}
 	for i := 0; i < len(obj.Spec.Steps)-1; i++ {
-		if obj.Spec.Steps[i].Pause == nil {
+		if obj.Spec.Steps[i].Pause == nil && !obj.Spec.Steps[i].ManualGate {
 			obj.Spec.Steps[i].Pause = &metav1.Duration{Duration: defaultStepPauseDuration}
 		}
 	}
@@ -104,6 +110,11 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 		allErrs = append(allErrs, field.Invalid(specPath.Child("paused"), obj.Spec.Paused, "spec.paused and spec.abort cannot both be true simultaneously"))
 	}
 
+	hasHeaderRouting := obj.Spec.TrafficRouting != nil && obj.Spec.TrafficRouting.HeaderRouting != nil
+	if hasHeaderRouting {
+		allErrs = append(allErrs, validateHeaderRouting(obj.Spec.TrafficRouting, specPath.Child("trafficRouting"))...)
+	}
+
 	stepsPath := specPath.Child("steps")
 	if len(obj.Spec.Steps) == 0 {
 		allErrs = append(allErrs, field.Required(stepsPath, "at least one canary step is required"))
@@ -121,9 +132,12 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 			prevWeight = step.SetWeight
 		}
 		lastIdx := len(obj.Spec.Steps) - 1
-		if obj.Spec.Steps[lastIdx].SetWeight <= 0 {
+		lastStep := obj.Spec.Steps[lastIdx]
+		// Allow a 0% final step only when paired with headerRouting + manualGate (dark-launch QA gate).
+		allowZeroFinal := hasHeaderRouting && lastStep.ManualGate
+		if lastStep.SetWeight <= 0 && !allowZeroFinal {
 			allErrs = append(allErrs, field.Invalid(stepsPath.Index(lastIdx).Child("setWeight"),
-				obj.Spec.Steps[lastIdx].SetWeight, "final step setWeight must be greater than 0"))
+				lastStep.SetWeight, "final step setWeight must be greater than 0"))
 		}
 	}
 
@@ -154,6 +168,40 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 		obj.Name,
 		allErrs,
 	)
+}
+
+func validateHeaderRouting(tr *rolloutv1alpha1.TrafficRoutingSpec, trPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	hr := tr.HeaderRouting
+	hrPath := trPath.Child("headerRouting")
+
+	if tr.HTTPRouteRef == nil || strings.TrimSpace(tr.HTTPRouteRef.Name) == "" {
+		errs = append(errs, field.Required(trPath.Child("httpRouteRef"),
+			"headerRouting requires trafficRouting.httpRouteRef to be configured"))
+	}
+	if strings.TrimSpace(hr.HeaderName) == "" {
+		errs = append(errs, field.Required(hrPath.Child("headerName"), "headerName must not be empty"))
+	}
+	if strings.TrimSpace(hr.HeaderValue) == "" {
+		errs = append(errs, field.Required(hrPath.Child("headerValue"), "headerValue must not be empty"))
+	}
+
+	switch hr.MatchType {
+	case "", rolloutv1alpha1.HeaderMatchExact:
+		// valid
+	case rolloutv1alpha1.HeaderMatchRegularExpression:
+		if strings.TrimSpace(hr.HeaderValue) != "" {
+			if _, err := regexp.Compile(hr.HeaderValue); err != nil {
+				errs = append(errs, field.Invalid(hrPath.Child("headerValue"), hr.HeaderValue,
+					fmt.Sprintf("invalid regular expression: %v", err)))
+			}
+		}
+	default:
+		errs = append(errs, field.NotSupported(hrPath.Child("matchType"), hr.MatchType,
+			[]string{string(rolloutv1alpha1.HeaderMatchExact), string(rolloutv1alpha1.HeaderMatchRegularExpression)}))
+	}
+
+	return errs
 }
 
 func (v *CanaryRolloutCustomValidator) checkConflicts(

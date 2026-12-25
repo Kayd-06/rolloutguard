@@ -113,6 +113,43 @@ spec:
     inconclusiveLimit: 3  # tolerate empty Prometheus vectors during canary warm-up before rolling back
 ```
 
+#### Dark-Launch Header Routing & Manual Approval Gates
+
+For zero-risk QA verification before shifting public traffic, pair Gateway API `headerRouting` with a `0%` `manualGate` step:
+
+```yaml
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: CanaryRollout
+metadata:
+  name: sample-api-dark-launch
+spec:
+  targetRef:
+    name: sample-api
+  canaryImage: ghcr.io/org/sample-api:v2.0.0
+  trafficRouting:
+    httpRouteRef:
+      name: sample-api-route
+    headerRouting:
+      headerName: X-Canary
+      headerValue: always        # or regex when matchType: RegularExpression
+      matchType: Exact           # Exact (default) or RegularExpression
+  steps:
+    - setWeight: 0               # 0% public traffic; canary stays scaled up for X-Canary QA traffic
+      manualGate: true           # holds indefinitely until `kubectl rolloutguard promote`
+    - setWeight: 25
+      pause: 1m
+    - setWeight: 100
+```
+
+RolloutGuard prepends a managed `rolloutguard-canary-header` rule on the `HTTPRoute` sending 100% of matching requests to the canary Service (preserving existing path matches and user-defined rules) while keeping public traffic at `100/0` and at least 1 canary replica running. SLO checks continue running while waiting at the gate so breaches still auto-rollback. Unlock the gate with:
+
+```bash
+kubectl rolloutguard status sample-api-dark-launch       # shows WAITING FOR APPROVAL
+kubectl rolloutguard promote sample-api-dark-launch      # advances past the gate
+```
+
+On promotion (`Succeeded`), rollback (`Degraded`), or deletion, RolloutGuard automatically removes the managed header rule, restores `100/0` weights, and scales the canary Deployment to `0`.
+
 ### 3. Control Rollouts with `kubectl rolloutguard`
 
 ```bash

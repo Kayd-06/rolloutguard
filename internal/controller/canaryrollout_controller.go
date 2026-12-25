@@ -68,6 +68,8 @@ const (
 	ConditionDegraded = "Degraded"
 	// ConditionPaused indicates the rollout progression is manually paused.
 	ConditionPaused = "Paused"
+	// ConditionManualGate indicates the rollout is waiting for manual operator approval at a gate step.
+	ConditionManualGate = "ManualGate"
 
 	defaultAnalysisInterval = 5 * time.Second
 	missingTargetRequeue    = 5 * time.Second
@@ -157,6 +159,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.InconclusiveChecks = 0
 		rollout.Status.LastAnalysisMessage = ""
 		rollout.Status.StepStartedAt = nil
+		clearManualGate(&rollout, "NewRolloutStarted", "Starting new rollout cycle")
 		rollout.Status.CanaryImage = rollout.Spec.CanaryImage
 		rollout.Status.ObservedGeneration = rollout.Generation
 		setCondition(&rollout, ConditionDegraded, metav1.ConditionFalse, "NewRolloutStarted", "Starting new rollout cycle")
@@ -183,6 +186,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
 		rollout.Status.ObservedGeneration = rollout.Generation
 		metrics.RecordRollback(rollout.Namespace, rollout.Name, "abort")
+		clearManualGate(&rollout, "RolloutAborted", "Abort overrides manual approval gate")
 		setCondition(&rollout, ConditionProgressing, metav1.ConditionTrue, "RolloutAborted", "Abort requested; rolling back to stable")
 		setCondition(&rollout, ConditionPaused, metav1.ConditionFalse, "RolloutAborted", "Abort overrides paused state")
 		r.recordEvent(&rollout, corev1.EventTypeWarning, "RolloutAborted", "Manual abort requested; rolling back to stable")
@@ -265,11 +269,14 @@ func (r *CanaryRolloutReconciler) reconcileManualPromote(
 		rollout.Status.Phase = rolloutv1alpha1.PhasePromoting
 		rollout.Status.StepStartedAt = nil
 		rollout.Status.ObservedGeneration = rollout.Generation
+		clearManualGate(rollout, "ManualPromote", "Manual full promotion requested")
 		setCondition(rollout, ConditionPaused, metav1.ConditionFalse, "ManualPromote", "Unpaused for full promotion")
 		setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "ManualPromote", "Manual full promotion requested")
 		r.recordEvent(rollout, corev1.EventTypeNormal, "ManualPromote", "Manual full promotion requested; skipping remaining steps")
 	case PromoteModeStep:
+		clearManualGate(rollout, "ManualPromote", "Manual approval granted; advancing to next step")
 		setCondition(rollout, ConditionPaused, metav1.ConditionFalse, "ManualPromote", "Unpaused for step promotion")
+		setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "ManualPromote", "Manual step promotion requested")
 		if rollout.Status.Phase == rolloutv1alpha1.PhaseAnalyzing {
 			metrics.RecordStepPromotion(rollout.Namespace, rollout.Name)
 			rollout.Status.CurrentStepIndex++
@@ -378,6 +385,7 @@ func (r *CanaryRolloutReconciler) reconcileInitializing(
 	rollout.Status.FailedChecks = 0
 	rollout.Status.InconclusiveChecks = 0
 	rollout.Status.StepStartedAt = nil
+	clearManualGate(rollout, "Initialized", "Canary Deployment initialized")
 	rollout.Status.Phase = rolloutv1alpha1.PhaseProgressing
 	rollout.Status.ObservedGeneration = rollout.Generation
 
@@ -420,6 +428,7 @@ func (r *CanaryRolloutReconciler) reconcileProgressing(
 	now := metav1.NewTime(r.now())
 	rollout.Status.CurrentWeight = step.SetWeight
 	rollout.Status.StepStartedAt = &now
+	clearManualGate(rollout, "StepWeightApplied", fmt.Sprintf("Applied step %d with canary weight %d%%", rollout.Status.CurrentStepIndex, step.SetWeight))
 	rollout.Status.Phase = rolloutv1alpha1.PhaseAnalyzing
 	rollout.Status.ObservedGeneration = rollout.Generation
 
@@ -465,6 +474,7 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 			fmt.Sprintf("SLO check inconclusive (%d/%d): %s", rollout.Status.InconclusiveChecks, incLimit, result.Message))
 
 		if rollout.Status.InconclusiveChecks >= incLimit {
+			clearManualGate(rollout, "RollbackTriggered", "Inconclusive limit reached; rolling back")
 			rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
 			metrics.RecordRollback(rollout.Namespace, rollout.Name, "inconclusive_limit")
 			setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "RollbackTriggered",
@@ -492,6 +502,7 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 			fmt.Sprintf("SLO check failed (%d/%d): %s", rollout.Status.FailedChecks, limit, result.Message))
 
 		if rollout.Status.FailedChecks >= limit {
+			clearManualGate(rollout, "RollbackTriggered", "Failure limit reached; rolling back")
 			rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
 			metrics.RecordRollback(rollout.Namespace, rollout.Name, "slo_breach")
 			setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "RollbackTriggered",
@@ -517,6 +528,26 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 			remaining := step.Pause.Duration - elapsed
 			return ctrl.Result{RequeueAfter: remaining}, nil
 		}
+	}
+
+	if step.ManualGate {
+		if !rollout.Status.WaitingForApproval {
+			rollout.Status.WaitingForApproval = true
+			rollout.Status.ObservedGeneration = rollout.Generation
+			gateMsg := fmt.Sprintf("Step %d/%d (%d%%) passed analysis; waiting for manual approval via 'kubectl rolloutguard promote %s'",
+				rollout.Status.CurrentStepIndex+1, len(rollout.Spec.Steps), step.SetWeight, rollout.Name)
+			setCondition(rollout, ConditionManualGate, metav1.ConditionTrue, "WaitingForApproval", gateMsg)
+			setCondition(rollout, ConditionProgressing, metav1.ConditionFalse, "WaitingForApproval",
+				fmt.Sprintf("Waiting for manual approval at step %d/%d (%d%%)", rollout.Status.CurrentStepIndex+1, len(rollout.Spec.Steps), step.SetWeight))
+			r.recordEvent(rollout, corev1.EventTypeNormal, "ManualGateWaiting", gateMsg)
+			if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+				return res, uerr
+			}
+		}
+		if rollout.Spec.Analysis != nil && len(rollout.Spec.Analysis.Templates) > 0 {
+			return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+		}
+		return ctrl.Result{}, nil
 	}
 
 	if rollout.Spec.Analysis != nil && len(rollout.Spec.Analysis.Templates) > 0 {
@@ -573,6 +604,7 @@ func (r *CanaryRolloutReconciler) reconcilePromoting(
 	rollout.Status.StableImage = rollout.Spec.CanaryImage
 	rollout.Status.StepStartedAt = nil
 	rollout.Status.ObservedGeneration = rollout.Generation
+	clearManualGate(rollout, "RolloutSucceeded", "Rollout completed")
 
 	setCondition(rollout, ConditionReady, metav1.ConditionTrue, "RolloutSucceeded",
 		fmt.Sprintf("Promoted %s to %s", stable.Name, rollout.Spec.CanaryImage))
@@ -623,6 +655,7 @@ func (r *CanaryRolloutReconciler) reconcileRollingBack(
 	rollout.Status.CurrentWeight = 0
 	rollout.Status.StepStartedAt = nil
 	rollout.Status.ObservedGeneration = rollout.Generation
+	clearManualGate(rollout, "RolloutRolledBack", "Rollout rolled back")
 
 	reason := "AnalysisFailed"
 	msg := fmt.Sprintf("Rolled back to stable image %s after %d failed checks", rollout.Status.StableImage, rollout.Status.FailedChecks)
@@ -813,6 +846,13 @@ func setContainerImage(dep *appsv1.Deployment, containerName, image string) erro
 		}
 	}
 	return fmt.Errorf("container %q not found in deployment %s/%s", containerName, dep.Namespace, dep.Name)
+}
+
+func clearManualGate(rollout *rolloutv1alpha1.CanaryRollout, reason, message string) {
+	rollout.Status.WaitingForApproval = false
+	if meta.IsStatusConditionTrue(rollout.Status.Conditions, ConditionManualGate) {
+		setCondition(rollout, ConditionManualGate, metav1.ConditionFalse, reason, message)
+	}
 }
 
 func setCondition(rollout *rolloutv1alpha1.CanaryRollout, condType string, status metav1.ConditionStatus, reason, message string) {

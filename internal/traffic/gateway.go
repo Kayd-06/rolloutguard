@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,7 +32,13 @@ import (
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 )
 
-const baselineReplicasAnnotation = "rollout.kayd.dev/baseline-replicas"
+const (
+	baselineReplicasAnnotation = "rollout.kayd.dev/baseline-replicas"
+
+	// ManagedHeaderRuleName identifies the HTTPRouteRule managed by RolloutGuard
+	// for HTTP header-based canary routing.
+	ManagedHeaderRuleName gatewayv1.SectionName = "rolloutguard-canary-header"
+)
 
 // Router abstracts traffic shifting between stable and canary workloads.
 type Router interface {
@@ -96,9 +103,17 @@ func usesGatewayAPI(rollout *rolloutv1alpha1.CanaryRollout) bool {
 		rollout.Spec.TrafficRouting.HTTPRouteRef.Name != ""
 }
 
+func usesHeaderRouting(rollout *rolloutv1alpha1.CanaryRollout) bool {
+	return usesGatewayAPI(rollout) &&
+		rollout.Spec.TrafficRouting.HeaderRouting != nil &&
+		rollout.Spec.TrafficRouting.HeaderRouting.HeaderName != "" &&
+		rollout.Spec.TrafficRouting.HeaderRouting.HeaderValue != ""
+}
+
 // SetWeight updates the referenced HTTPRoute's stable and canary backendRef weights to
-// (100 - weight) and weight, while ensuring the canary Deployment has at least 1 replica
-// when weight > 0 and keeping the stable Deployment at its baseline capacity.
+// (100 - weight) and weight, manages any configured header-based canary routing rule,
+// ensures the canary Deployment has at least 1 replica when weight > 0 or header routing
+// is active (dark launch at 0% public weight), and keeps the stable Deployment at baseline capacity.
 func (g *GatewayAPIRouter) SetWeight(
 	ctx context.Context,
 	rollout *rolloutv1alpha1.CanaryRollout,
@@ -113,10 +128,11 @@ func (g *GatewayAPIRouter) SetWeight(
 	stableWeight := 100 - clamped
 	canaryWeight := clamped
 
-	// Ensure canary Deployment is scaled up to serve traffic when canaryWeight > 0.
+	// Ensure canary Deployment is scaled up to serve traffic when canaryWeight > 0
+	// or when header-based canary routing is active (dark launch at 0% public weight).
 	if canary != nil {
 		desiredCanaryReplicas := int32(0)
-		if canaryWeight > 0 {
+		if canaryWeight > 0 || usesHeaderRouting(rollout) {
 			desiredCanaryReplicas = 1
 			if base := baselineFromRollout(rollout, stable); base > 1 && canaryWeight >= 50 {
 				desiredCanaryReplicas = base
@@ -133,18 +149,18 @@ func (g *GatewayAPIRouter) SetWeight(
 		}
 	}
 
-	return g.updateHTTPRouteWeights(ctx, rollout, stableWeight, canaryWeight, false)
+	return g.updateHTTPRouteWeights(ctx, rollout, stableWeight, canaryWeight, false, false)
 }
 
-// Reset restores 100% weight to stable / 0% to canary on the HTTPRoute, restores stable replicas,
-// and scales the canary Deployment to 0.
+// Reset removes any managed header-routing rule, restores 100% weight to stable / 0% to canary
+// on the HTTPRoute, restores stable replicas, and scales the canary Deployment to 0.
 func (g *GatewayAPIRouter) Reset(
 	ctx context.Context,
 	rollout *rolloutv1alpha1.CanaryRollout,
 	stable, canary *appsv1.Deployment,
 ) error {
 	if usesGatewayAPI(rollout) {
-		if err := g.updateHTTPRouteWeights(ctx, rollout, 100, 0, true); err != nil {
+		if err := g.updateHTTPRouteWeights(ctx, rollout, 100, 0, true, true); err != nil {
 			return err
 		}
 	}
@@ -183,6 +199,7 @@ func (g *GatewayAPIRouter) updateHTTPRouteWeights(
 	rollout *rolloutv1alpha1.CanaryRollout,
 	stableWeight, canaryWeight int32,
 	ignoreNotFound bool,
+	resetHeaderRule bool,
 ) error {
 	ref := rollout.Spec.TrafficRouting.HTTPRouteRef
 	routeNS := ref.Namespace
@@ -209,6 +226,12 @@ func (g *GatewayAPIRouter) updateHTTPRouteWeights(
 		)
 	}
 
+	if resetHeaderRule {
+		RemoveHTTPRouteHeaderRule(routeCopy)
+	} else {
+		ApplyHTTPRouteHeaderRule(routeCopy, canarySvc, rollout.Spec.TrafficRouting.HeaderRouting)
+	}
+
 	if err := g.Client.Update(ctx, routeCopy); err != nil {
 		return fmt.Errorf("update HTTPRoute %s weights: %w", key.String(), err)
 	}
@@ -230,7 +253,13 @@ func ResolveServiceNames(rollout *rolloutv1alpha1.CanaryRollout) (stableSvc, can
 	return stableSvc, canarySvc
 }
 
-// ApplyHTTPRouteWeights mutates matching Service BackendRefs across all rules in route.
+// IsManagedHeaderRule reports whether rule is the HTTPRouteRule managed by RolloutGuard
+// for HTTP header-based canary routing.
+func IsManagedHeaderRule(rule *gatewayv1.HTTPRouteRule) bool {
+	return rule != nil && rule.Name != nil && *rule.Name == ManagedHeaderRuleName
+}
+
+// ApplyHTTPRouteWeights mutates matching Service BackendRefs across all non-managed rules in route.
 // Returns whether both stableSvc and canarySvc were matched at least once.
 func ApplyHTTPRouteWeights(
 	route *gatewayv1.HTTPRoute,
@@ -238,6 +267,9 @@ func ApplyHTTPRouteWeights(
 	stableWeight, canaryWeight int32,
 ) (matchedStable, matchedCanary bool) {
 	for i := range route.Spec.Rules {
+		if IsManagedHeaderRule(&route.Spec.Rules[i]) {
+			continue
+		}
 		for j := range route.Spec.Rules[i].BackendRefs {
 			ref := &route.Spec.Rules[i].BackendRefs[j]
 			if ref.Kind != nil && *ref.Kind != "" && *ref.Kind != "Service" {
@@ -256,6 +288,131 @@ func ApplyHTTPRouteWeights(
 		}
 	}
 	return matchedStable, matchedCanary
+}
+
+// ApplyHTTPRouteHeaderRule idempotently prepends or updates RolloutGuard's managed
+// header-match rule on route to send 100% of matching requests to canarySvc.
+// When headerSpec is nil or incomplete, any existing managed header rule is removed.
+// Returns true if the header rule was applied (or cleanly removed when headerSpec is nil).
+func ApplyHTTPRouteHeaderRule(
+	route *gatewayv1.HTTPRoute,
+	canarySvc string,
+	headerSpec *rolloutv1alpha1.HeaderRoutingSpec,
+) bool {
+	if route == nil {
+		return false
+	}
+	if headerSpec == nil || headerSpec.HeaderName == "" || headerSpec.HeaderValue == "" {
+		RemoveHTTPRouteHeaderRule(route)
+		return true
+	}
+
+	// Find the first non-managed rule referencing canarySvc so we preserve its
+	// Service port/group/kind/namespace and any path/method matches.
+	var baseRule *gatewayv1.HTTPRouteRule
+	var canaryRef *gatewayv1.HTTPBackendRef
+	for i := range route.Spec.Rules {
+		if IsManagedHeaderRule(&route.Spec.Rules[i]) {
+			continue
+		}
+		for j := range route.Spec.Rules[i].BackendRefs {
+			ref := &route.Spec.Rules[i].BackendRefs[j]
+			if ref.Kind != nil && *ref.Kind != "" && *ref.Kind != "Service" {
+				continue
+			}
+			if string(ref.Name) == canarySvc {
+				baseRule = &route.Spec.Rules[i]
+				cloned := *ref.DeepCopy()
+				w := int32(100)
+				cloned.Weight = &w
+				canaryRef = &cloned
+				break
+			}
+		}
+		if canaryRef != nil {
+			break
+		}
+	}
+	if canaryRef == nil {
+		return false
+	}
+
+	matchType := gatewayv1.HeaderMatchExact
+	if headerSpec.MatchType == rolloutv1alpha1.HeaderMatchRegularExpression {
+		matchType = gatewayv1.HeaderMatchRegularExpression
+	}
+	headerMatch := gatewayv1.HTTPHeaderMatch{
+		Type:  &matchType,
+		Name:  gatewayv1.HTTPHeaderName(headerSpec.HeaderName),
+		Value: headerSpec.HeaderValue,
+	}
+
+	var matches []gatewayv1.HTTPRouteMatch
+	if len(baseRule.Matches) > 0 {
+		matches = make([]gatewayv1.HTTPRouteMatch, 0, len(baseRule.Matches))
+		for _, m := range baseRule.Matches {
+			mCopy := *m.DeepCopy()
+			replaced := false
+			for k := range mCopy.Headers {
+				if strings.EqualFold(string(mCopy.Headers[k].Name), headerSpec.HeaderName) {
+					mCopy.Headers[k] = headerMatch
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				mCopy.Headers = append(mCopy.Headers, headerMatch)
+			}
+			matches = append(matches, mCopy)
+		}
+	} else {
+		matches = []gatewayv1.HTTPRouteMatch{
+			{
+				Headers: []gatewayv1.HTTPHeaderMatch{headerMatch},
+			},
+		}
+	}
+
+	ruleName := ManagedHeaderRuleName
+	headerRule := gatewayv1.HTTPRouteRule{
+		Name:        &ruleName,
+		Matches:     matches,
+		BackendRefs: []gatewayv1.HTTPBackendRef{*canaryRef},
+	}
+
+	// Remove any existing managed rules and prepend the up-to-date managed rule at index 0,
+	// preserving all user-defined rules in their original order.
+	nonManaged := make([]gatewayv1.HTTPRouteRule, 0, len(route.Spec.Rules)+1)
+	nonManaged = append(nonManaged, headerRule)
+	for i := range route.Spec.Rules {
+		if IsManagedHeaderRule(&route.Spec.Rules[i]) {
+			continue
+		}
+		nonManaged = append(nonManaged, route.Spec.Rules[i])
+	}
+	route.Spec.Rules = nonManaged
+	return true
+}
+
+// RemoveHTTPRouteHeaderRule strips any RolloutGuard-managed header-routing rule from route.
+// Returns true if at least one managed rule was removed.
+func RemoveHTTPRouteHeaderRule(route *gatewayv1.HTTPRoute) bool {
+	if route == nil || len(route.Spec.Rules) == 0 {
+		return false
+	}
+	filtered := make([]gatewayv1.HTTPRouteRule, 0, len(route.Spec.Rules))
+	removed := false
+	for i := range route.Spec.Rules {
+		if IsManagedHeaderRule(&route.Spec.Rules[i]) {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, route.Spec.Rules[i])
+	}
+	if removed {
+		route.Spec.Rules = filtered
+	}
+	return removed
 }
 
 func clampWeight(w int32) int32 {

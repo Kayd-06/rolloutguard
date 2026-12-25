@@ -400,6 +400,9 @@ func formatRolloutStatus(w io.Writer, cr *rolloutv1alpha1.CanaryRollout, format 
 		_, _ = fmt.Fprintf(w, "Stable Image:  %s\n", emptyFallback(cr.Status.StableImage, "<pending>"))
 		_, _ = fmt.Fprintf(w, "Canary Image:  %s\n", cr.Spec.CanaryImage)
 		_, _ = fmt.Fprintf(w, "Paused/Abort:  paused=%v abort=%v\n", cr.Spec.Paused, cr.Spec.Abort)
+		if cr.Status.WaitingForApproval {
+			_, _ = fmt.Fprintf(w, "Approval:      WAITING FOR APPROVAL (run: kubectl rolloutguard promote %s)\n", cr.Name)
+		}
 		_, _ = fmt.Fprintf(w, "Failed Checks: %d\n", cr.Status.FailedChecks)
 		if cr.Status.LastAnalysisMessage != "" {
 			_, _ = fmt.Fprintf(w, "Last Analysis: %s\n", cr.Status.LastAnalysisMessage)
@@ -458,13 +461,14 @@ func isTerminalPhase(p rolloutv1alpha1.RolloutPhase) bool {
 }
 
 func rolloutSignature(cr *rolloutv1alpha1.CanaryRollout) string {
-	return fmt.Sprintf("%s|%d|%d|%d|%v|%v|%s",
+	return fmt.Sprintf("%s|%d|%d|%d|%v|%v|%v|%s",
 		cr.Status.Phase,
 		cr.Status.CurrentWeight,
 		cr.Status.CurrentStepIndex,
 		cr.Status.FailedChecks,
 		cr.Spec.Paused,
 		cr.Spec.Abort,
+		cr.Status.WaitingForApproval,
 		cr.Status.LastAnalysisMessage,
 	)
 }
