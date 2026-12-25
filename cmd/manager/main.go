@@ -27,9 +27,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	"github.com/Kayd-06/rolloutguard/internal/analysis"
 	"github.com/Kayd-06/rolloutguard/internal/controller"
+	"github.com/Kayd-06/rolloutguard/internal/traffic"
 )
 
 var (
@@ -40,6 +43,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(rolloutv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(gatewayv1.Install(scheme))
 }
 
 func main() {
@@ -81,8 +85,8 @@ func main() {
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("rolloutguard-controller"),
-		Router:   controller.NewReplicaTrafficRouter(mgr.GetClient()),
-		Analyzer: controller.NoopAnalyzer{},
+		Router:   traffic.NewHybridRouter(mgr.GetClient(), controller.NewReplicaTrafficRouter(mgr.GetClient())),
+		Analyzer: analysis.NewTemplateAnalyzer(mgr.GetClient()),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "CanaryRollout")
 		os.Exit(1)

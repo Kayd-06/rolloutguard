@@ -20,16 +20,13 @@ import (
 	"context"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	"github.com/Kayd-06/rolloutguard/internal/analysis"
 )
 
 // AnalysisResult represents the outcome of evaluating SLO gates for a CanaryRollout step.
-type AnalysisResult struct {
-	Passed  bool
-	Message string
-}
+type AnalysisResult = analysis.Result
 
 // Analyzer evaluates SLO health during a canary rollout's Analyzing phase.
-// PR #1 provides NoopAnalyzer; PR #2 adds Prometheus PromQL and HTTP probe evaluators.
 type Analyzer interface {
 	Evaluate(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (AnalysisResult, error)
 }

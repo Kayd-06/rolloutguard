@@ -77,6 +77,16 @@ type TrafficRoutingSpec struct {
 	// HTTPRouteRef optionally references a Gateway API HTTPRoute for weighted traffic routing.
 	// +optional
 	HTTPRouteRef *HTTPRouteRef `json:"httpRouteRef,omitempty"`
+
+	// StableServiceName is the backend Service name for stable traffic in the HTTPRoute.
+	// Defaults to Spec.TargetRef.Name when omitted.
+	// +optional
+	StableServiceName string `json:"stableServiceName,omitempty"`
+
+	// CanaryServiceName is the backend Service name for canary traffic in the HTTPRoute.
+	// Defaults to "<rollout-name>-canary" when omitted.
+	// +optional
+	CanaryServiceName string `json:"canaryServiceName,omitempty"`
 }
 
 // MetricTemplateRef references a MetricTemplate used as an SLO gate during analysis.
@@ -166,6 +176,10 @@ type CanaryRolloutStatus struct {
 	// FailedChecks is the cumulative count of failed SLO analysis checks in the current rollout cycle.
 	// +optional
 	FailedChecks int32 `json:"failedChecks,omitempty"`
+
+	// LastAnalysisMessage records a human-readable summary of the most recent SLO analysis evaluation.
+	// +optional
+	LastAnalysisMessage string `json:"lastAnalysisMessage,omitempty"`
 
 	// Conditions represent the latest available observations of the rollout's state.
 	// +listType=map

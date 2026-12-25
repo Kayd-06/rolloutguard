@@ -144,6 +144,11 @@ spec:
                 description: TrafficRouting configures the traffic splitting mechanism.
                   Defaults to replica-ratio mode.
                 properties:
+                  canaryServiceName:
+                    description: |-
+                      CanaryServiceName is the backend Service name for canary traffic in the HTTPRoute.
+                      Defaults to "<rollout-name>-canary" when omitted.
+                    type: string
                   httpRouteRef:
                     description: HTTPRouteRef optionally references a Gateway API
                       HTTPRoute for weighted traffic routing.
@@ -159,6 +164,11 @@ spec:
                     required:
                     - name
                     type: object
+                  stableServiceName:
+                    description: |-
+                      StableServiceName is the backend Service name for stable traffic in the HTTPRoute.
+                      Defaults to Spec.TargetRef.Name when omitted.
+                    type: string
                 type: object
             required:
             - canaryImage
@@ -248,6 +258,10 @@ spec:
                   checks in the current rollout cycle.
                 format: int32
                 type: integer
+              lastAnalysisMessage:
+                description: LastAnalysisMessage records a human-readable summary
+                  of the most recent SLO analysis evaluation.
+                type: string
               observedGeneration:
                 description: ObservedGeneration reflects the generation of the most
                   recently observed CanaryRollout spec.

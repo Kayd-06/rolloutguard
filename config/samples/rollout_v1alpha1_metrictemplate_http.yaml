@@ -1,0 +1,16 @@
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: MetricTemplate
+metadata:
+  name: canary-health-probe
+  namespace: default
+spec:
+  provider: http
+  http:
+    url: http://{{.CanaryDeployment}}.{{.Namespace}}.svc.cluster.local:8080/healthz
+    method: GET
+    expectedStatus: 200
+    timeout: 3s
+  successCondition:
+    maxValue: "250"
+  interval: 15s
+  failureLimit: 2
