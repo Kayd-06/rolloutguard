@@ -115,6 +115,17 @@ jobs:
           echo "Pushed ${CHART_REF}:${{ steps.version.outputs.chart_version }}@${DIGEST}"
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
+      # helm registry login stores credentials in Helm's own registry config,
+      # which Cosign does not read. Cosign uses the Docker credential config,
+      # so log in with docker/login-action before signing (same as images.yml).
+      - name: Log in to GitHub Container Registry for Cosign
+        if: steps.version.outputs.dry_run != 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Sign chart digest with keyless Cosign
         if: steps.version.outputs.dry_run != 'true'
         env:
