@@ -226,6 +226,240 @@ spec:
             required:
             - provider
             type: object
+            x-kubernetes-validations:
+            - message: prometheus.query is required when provider is prometheus
+              rule: self.provider != 'prometheus' || (has(self.prometheus) && has(self.prometheus.query)
+                && size(self.prometheus.query) > 0)
+            - message: http.url is required when provider is http
+              rule: self.provider != 'http' || (has(self.http) && has(self.http.url)
+                && size(self.http.url) > 0)
+            - message: job.image is required when provider is job
+              rule: self.provider != 'job' || (has(self.job) && has(self.job.image)
+                && size(self.job.image) > 0)
+        type: object
+    served: true
+    storage: false
+    subresources: {}
+  - additionalPrinterColumns:
+    - jsonPath: .spec.provider
+      name: Provider
+      type: string
+    - jsonPath: .spec.interval
+      name: Interval
+      type: string
+    - jsonPath: .spec.failureLimit
+      name: FailureLimit
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: MetricTemplate is the Schema for the metrictemplates API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MetricTemplateSpec defines a reusable SLO metric check template.
+            properties:
+              failureLimit:
+                description: FailureLimit specifies how many consecutive failures
+                  are tolerated before failing the check.
+                format: int32
+                minimum: 1
+                type: integer
+              http:
+                description: HTTP configures the HTTP probe provider when Provider
+                  is "http".
+                properties:
+                  expectedStatus:
+                    description: ExpectedStatus is the expected HTTP response status
+                      code. Defaults to 200.
+                    format: int32
+                    maximum: 599
+                    minimum: 100
+                    type: integer
+                  method:
+                    description: Method is the HTTP method to use. Defaults to GET.
+                    type: string
+                  timeout:
+                    description: Timeout specifies the maximum duration for each HTTP
+                      probe request.
+                    type: string
+                  url:
+                    description: URL is the target HTTP endpoint to probe.
+                    minLength: 1
+                    type: string
+                required:
+                - url
+                type: object
+              interval:
+                description: Interval specifies how frequently to evaluate this metric
+                  during analysis.
+                type: string
+              job:
+                description: |-
+                  Job configures the Kubernetes Job analysis provider when Provider is "job".
+                  The check stays pending while the Job runs, passes when the Job succeeds, and fails when the Job fails.
+                properties:
+                  activeDeadlineSeconds:
+                    default: 120
+                    description: ActiveDeadlineSeconds bounds the Job runtime in seconds
+                      (10-3600). Defaults to 120.
+                    format: int64
+                    maximum: 3600
+                    minimum: 10
+                    type: integer
+                  args:
+                    description: |-
+                      Args optionally overrides the container arguments. Supports Go template variables
+                      {{.Namespace}}, {{.Rollout}}, {{.CanaryService}}, {{.StableService}}, {{.CanaryImage}}, and {{.StepIndex}}.
+                    items:
+                      type: string
+                    type: array
+                  backoffLimit:
+                    default: 0
+                    description: |-
+                      BackoffLimit is the number of retries before the Job is marked failed (0-6). Defaults to 0 so a
+                      failed smoke test fails fast.
+                    format: int32
+                    maximum: 6
+                    minimum: 0
+                    type: integer
+                  command:
+                    description: Command optionally overrides the container entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  env:
+                    description: Env lists environment variables passed to the container.
+                      Values support the same Go template variables as Args.
+                    items:
+                      description: JobEnvVar is an environment variable passed to
+                        a Job analysis container.
+                      properties:
+                        name:
+                          description: Name of the environment variable.
+                          minLength: 1
+                          type: string
+                        value:
+                          description: |-
+                            Value of the environment variable. Supports Go template variables
+                            {{.Namespace}}, {{.Rollout}}, {{.CanaryService}}, {{.StableService}}, {{.CanaryImage}}, and {{.StepIndex}}.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                  image:
+                    description: Image is the container image run by the analysis
+                      Job.
+                    minLength: 1
+                    type: string
+                  serviceAccountName:
+                    description: ServiceAccountName optionally sets the ServiceAccount
+                      used by the analysis Job pods.
+                    type: string
+                  ttlSecondsAfterFinished:
+                    default: 300
+                    description: |-
+                      TTLSecondsAfterFinished is how long finished analysis Jobs are retained before automatic cleanup (0-86400).
+                      Defaults to 300.
+                    format: int32
+                    maximum: 86400
+                    minimum: 0
+                    type: integer
+                required:
+                - image
+                type: object
+              prometheus:
+                description: Prometheus configures the Prometheus provider when Provider
+                  is "prometheus".
+                properties:
+                  address:
+                    description: Address is the base URL of the Prometheus server
+                      (e.g., http://prometheus.monitoring.svc:9090).
+                    minLength: 1
+                    type: string
+                  baselineQuery:
+                    description: |-
+                      BaselineQuery is an optional PromQL expression returning a scalar or single-element vector for the
+                      stable/baseline workload. When set, RolloutGuard compares Query (canary) against BaselineQuery (stable)
+                      using SuccessCondition.MaxDelta and/or SuccessCondition.MaxRatio.
+                    type: string
+                  query:
+                    description: Query is the PromQL expression returning a scalar
+                      or single-element vector for the canary workload.
+                    minLength: 1
+                    type: string
+                required:
+                - address
+                - query
+                type: object
+              provider:
+                description: Provider selects the metric evaluation backend ("prometheus",
+                  "http", or "job").
+                enum:
+                - prometheus
+                - http
+                - job
+                type: string
+              successCondition:
+                description: SuccessCondition defines numeric thresholds for evaluating
+                  metric values.
+                properties:
+                  maxDelta:
+                    description: |-
+                      MaxDelta is the inclusive upper bound on (canaryValue - baselineValue) when Prometheus.BaselineQuery is set
+                      (e.g. "0.02" allows canary error rate to exceed stable baseline by at most 0.02).
+                    pattern: ^-?[0-9]+(\.[0-9]+)?$
+                    type: string
+                  maxRatio:
+                    description: |-
+                      MaxRatio is the inclusive upper bound on (canaryValue / baselineValue) when Prometheus.BaselineQuery is set
+                      (e.g. "1.25" allows canary latency to be at most 1.25x baseline). Evaluated as canaryValue <= baselineValue * maxRatio.
+                    pattern: ^[0-9]+(\.[0-9]+)?$
+                    type: string
+                  maxValue:
+                    description: MaxValue is the inclusive upper bound for a passing
+                      metric value (e.g. "0.05" or "250").
+                    pattern: ^-?[0-9]+(\.[0-9]+)?$
+                    type: string
+                  minValue:
+                    description: MinValue is the inclusive lower bound for a passing
+                      metric value (e.g. "0.99").
+                    pattern: ^-?[0-9]+(\.[0-9]+)?$
+                    type: string
+                type: object
+            required:
+            - provider
+            type: object
+            x-kubernetes-validations:
+            - message: prometheus.query is required when provider is prometheus
+              rule: self.provider != 'prometheus' || (has(self.prometheus) && has(self.prometheus.query)
+                && size(self.prometheus.query) > 0)
+            - message: http.url is required when provider is http
+              rule: self.provider != 'http' || (has(self.http) && has(self.http.url)
+                && size(self.http.url) > 0)
+            - message: job.image is required when provider is job
+              rule: self.provider != 'job' || (has(self.job) && has(self.job.image)
+                && size(self.job.image) > 0)
         type: object
     served: true
     storage: true

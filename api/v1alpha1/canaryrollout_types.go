@@ -36,6 +36,7 @@ const (
 )
 
 // TargetDeploymentRef identifies the stable Kubernetes Deployment managed by a CanaryRollout.
+// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="targetRef is immutable once created"
 type TargetDeploymentRef struct {
 	// Name is the name of the target Deployment in the same namespace as the CanaryRollout.
 	// +kubebuilder:validation:MinLength=1
@@ -108,6 +109,8 @@ type HeaderRoutingSpec struct {
 
 // TrafficRoutingSpec configures how traffic is split between stable and canary workloads.
 // When omitted, RolloutGuard defaults to replica-ratio traffic splitting.
+// +kubebuilder:validation:XValidation:rule="!has(self.headerRouting) || has(self.httpRouteRef)",message="headerRouting requires httpRouteRef"
+// +kubebuilder:validation:XValidation:rule="!has(self.mirror) || !has(self.mirror.enabled) || !self.mirror.enabled || has(self.httpRouteRef)",message="mirror requires httpRouteRef"
 type TrafficRoutingSpec struct {
 	// HTTPRouteRef optionally references a Gateway API HTTPRoute for weighted traffic routing.
 	// +optional
@@ -214,6 +217,7 @@ type WebhookSecretRef struct {
 }
 
 // WebhookNotificationSpec configures a single HTTP webhook endpoint receiving rollout lifecycle events.
+// +kubebuilder:validation:XValidation:rule="self.url.startsWith('http://') || self.url.startsWith('https://')",message="webhook url must start with http:// or https://"
 type WebhookNotificationSpec struct {
 	// Name uniquely identifies this webhook within the CanaryRollout.
 	// +kubebuilder:validation:MinLength=1

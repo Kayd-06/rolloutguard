@@ -1,0 +1,20 @@
+# Enables CRD conversion webhook (strategy: Webhook) for canaryrollouts.rollout.kayd.dev.
+# Apply only when the RolloutGuard manager runs with --enable-webhooks=true and serves /convert over TLS.
+#   kubectl patch crd canaryrollouts.rollout.kayd.dev --type=merge --patch-file config/crd/patches/webhook_in_canaryrollouts.yaml
+# Replace the service namespace/name with the release namespace and webhook Service name.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: canaryrollouts.rollout.kayd.dev
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      conversionReviewVersions:
+        - v1
+      clientConfig:
+        service:
+          namespace: rolloutguard-system
+          name: rolloutguard-webhook
+          path: /convert
+          port: 443

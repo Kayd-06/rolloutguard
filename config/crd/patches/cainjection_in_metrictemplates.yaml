@@ -1,0 +1,9 @@
+# Lets cert-manager inject the serving CA bundle into the metrictemplates CRD conversion webhook config.
+#   kubectl patch crd metrictemplates.rollout.kayd.dev --type=merge --patch-file config/crd/patches/cainjection_in_metrictemplates.yaml
+# The annotation value is "<namespace>/<certificate-name>" of the cert-manager Certificate for the webhook.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: metrictemplates.rollout.kayd.dev
+  annotations:
+    cert-manager.io/inject-ca-from: rolloutguard-system/rolloutguard-serving-cert

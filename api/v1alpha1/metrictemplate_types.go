@@ -97,6 +97,9 @@ type SuccessConditionSpec struct {
 }
 
 // MetricTemplateSpec defines a reusable SLO metric check template.
+// +kubebuilder:validation:XValidation:rule="self.provider != 'prometheus' || (has(self.prometheus) && has(self.prometheus.query) && size(self.prometheus.query) > 0)",message="prometheus.query is required when provider is prometheus"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'http' || (has(self.http) && has(self.http.url) && size(self.http.url) > 0)",message="http.url is required when provider is http"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'job' || (has(self.job) && has(self.job.image) && size(self.job.image) > 0)",message="job.image is required when provider is job"
 type MetricTemplateSpec struct {
 	// Provider selects the metric evaluation backend ("prometheus", "http", or "job").
 	Provider MetricProvider `json:"provider"`

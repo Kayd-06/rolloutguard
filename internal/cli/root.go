@@ -30,6 +30,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	rolloutv1beta1 "github.com/Kayd-06/rolloutguard/api/v1beta1"
 )
 
 // Build-time version variables set via -ldflags.
@@ -99,6 +100,9 @@ func defaultClientFactory(opts *Options) (client.Client, string, error) {
 	}
 	if err := rolloutv1alpha1.AddToScheme(scheme); err != nil {
 		return nil, "", fmt.Errorf("register rolloutv1alpha1 scheme: %w", err)
+	}
+	if err := rolloutv1beta1.AddToScheme(scheme); err != nil {
+		return nil, "", fmt.Errorf("register rolloutv1beta1 scheme: %w", err)
 	}
 	if err := gatewayv1.Install(scheme); err != nil {
 		return nil, "", fmt.Errorf("register gatewayv1 scheme: %w", err)
