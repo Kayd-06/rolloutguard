@@ -1,0 +1,203 @@
+/*
+Copyright 2026 Kunal Dadlani.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// RolloutPhase represents the current lifecycle phase of a CanaryRollout.
+// +kubebuilder:validation:Enum=Initializing;Progressing;Analyzing;Promoting;RollingBack;Succeeded;Degraded
+type RolloutPhase string
+
+// Lifecycle phases for CanaryRollout.Status.Phase.
+const (
+	PhaseInitializing RolloutPhase = "Initializing"
+	PhaseProgressing  RolloutPhase = "Progressing"
+	PhaseAnalyzing    RolloutPhase = "Analyzing"
+	PhasePromoting    RolloutPhase = "Promoting"
+	PhaseRollingBack  RolloutPhase = "RollingBack"
+	PhaseSucceeded    RolloutPhase = "Succeeded"
+	PhaseDegraded     RolloutPhase = "Degraded"
+)
+
+// TargetDeploymentRef identifies the stable Kubernetes Deployment managed by a CanaryRollout.
+type TargetDeploymentRef struct {
+	// Name is the name of the target Deployment in the same namespace as the CanaryRollout.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// ContainerName optionally selects which container's image to roll out.
+	// When omitted, the first container in the Deployment pod template is used.
+	// +optional
+	ContainerName string `json:"containerName,omitempty"`
+}
+
+// CanaryStep defines a single traffic-shifting stage in a canary rollout.
+type CanaryStep struct {
+	// SetWeight specifies the percentage of traffic (0-100) routed to the canary workload.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	SetWeight int32 `json:"setWeight"`
+
+	// Pause specifies how long to soak at this weight while running SLO checks before advancing.
+	// When omitted or zero, the step advances as soon as analysis passes.
+	// +optional
+	Pause *metav1.Duration `json:"pause,omitempty"`
+}
+
+// HTTPRouteRef references a Gateway API HTTPRoute used for weighted traffic shifting.
+type HTTPRouteRef struct {
+	// Name of the HTTPRoute resource.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Namespace of the HTTPRoute resource. Defaults to the CanaryRollout namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// TrafficRoutingSpec configures how traffic is split between stable and canary workloads.
+// When omitted, RolloutGuard defaults to replica-ratio traffic splitting.
+type TrafficRoutingSpec struct {
+	// HTTPRouteRef optionally references a Gateway API HTTPRoute for weighted traffic routing.
+	// +optional
+	HTTPRouteRef *HTTPRouteRef `json:"httpRouteRef,omitempty"`
+}
+
+// MetricTemplateRef references a MetricTemplate used as an SLO gate during analysis.
+type MetricTemplateRef struct {
+	// Name of the MetricTemplate resource.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Namespace of the MetricTemplate resource. Defaults to the CanaryRollout namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// AnalysisSpec configures automated SLO evaluation during canary soak steps.
+type AnalysisSpec struct {
+	// Templates lists the MetricTemplate resources evaluated at each step.
+	// +optional
+	Templates []MetricTemplateRef `json:"templates,omitempty"`
+
+	// FailureLimit is the number of failed analysis checks allowed before triggering automatic rollback.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=1
+	// +optional
+	FailureLimit int32 `json:"failureLimit,omitempty"`
+}
+
+// CanaryRolloutSpec defines the desired state of CanaryRollout.
+type CanaryRolloutSpec struct {
+	// TargetRef identifies the stable Deployment to progressively roll out.
+	TargetRef TargetDeploymentRef `json:"targetRef"`
+
+	// CanaryImage is the candidate container image to roll out progressively.
+	// +kubebuilder:validation:MinLength=1
+	CanaryImage string `json:"canaryImage"`
+
+	// Steps defines the ordered traffic weights and soak durations for the rollout.
+	// +kubebuilder:validation:MinItems=1
+	Steps []CanaryStep `json:"steps"`
+
+	// TrafficRouting configures the traffic splitting mechanism. Defaults to replica-ratio mode.
+	// +optional
+	TrafficRouting *TrafficRoutingSpec `json:"trafficRouting,omitempty"`
+
+	// Analysis configures SLO gates evaluated during canary steps.
+	// +optional
+	Analysis *AnalysisSpec `json:"analysis,omitempty"`
+
+	// Paused halts progression of an active rollout while keeping the current weight intact.
+	// +optional
+	Paused bool `json:"paused,omitempty"`
+
+	// Abort triggers an immediate rollback to the stable image and marks the rollout Degraded.
+	// +optional
+	Abort bool `json:"abort,omitempty"`
+}
+
+// CanaryRolloutStatus defines the observed state of CanaryRollout.
+type CanaryRolloutStatus struct {
+	// Phase is the current state machine phase of the rollout.
+	// +optional
+	Phase RolloutPhase `json:"phase,omitempty"`
+
+	// ObservedGeneration reflects the generation of the most recently observed CanaryRollout spec.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// CurrentStepIndex is the zero-based index of the currently active step in Spec.Steps.
+	// +optional
+	CurrentStepIndex int32 `json:"currentStepIndex,omitempty"`
+
+	// CurrentWeight is the current traffic weight percentage routed to the canary workload.
+	// +optional
+	CurrentWeight int32 `json:"currentWeight,omitempty"`
+
+	// StableImage is the baseline container image captured from the target Deployment.
+	// +optional
+	StableImage string `json:"stableImage,omitempty"`
+
+	// CanaryImage is the candidate container image currently being rolled out.
+	// +optional
+	CanaryImage string `json:"canaryImage,omitempty"`
+
+	// StepStartedAt is the timestamp when the current step's weight was applied.
+	// +optional
+	StepStartedAt *metav1.Time `json:"stepStartedAt,omitempty"`
+
+	// FailedChecks is the cumulative count of failed SLO analysis checks in the current rollout cycle.
+	// +optional
+	FailedChecks int32 `json:"failedChecks,omitempty"`
+
+	// Conditions represent the latest available observations of the rollout's state.
+	// +listType=map
+	// +listMapKey=type
+	// +patchStrategy=merge
+	// +patchMergeKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=cr;rollout
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
+// +kubebuilder:printcolumn:name="Weight",type=integer,JSONPath=".status.currentWeight"
+// +kubebuilder:printcolumn:name="Step",type=integer,JSONPath=".status.currentStepIndex"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+
+// CanaryRollout is the Schema for the canaryrollouts API.
+type CanaryRollout struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   CanaryRolloutSpec   `json:"spec,omitempty"`
+	Status CanaryRolloutStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// CanaryRolloutList contains a list of CanaryRollout.
+type CanaryRolloutList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []CanaryRollout `json:"items"`
+}
