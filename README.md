@@ -406,6 +406,67 @@ Measured on `linux/amd64` (`Intel(R) Xeon(R) Processor`, 8 CPUs, `go1.27.3`):
 
 Convergence time runs from just before the concurrent `CanaryRollout` creation until all 100 report `Succeeded` (polled every 20 ms). Latency percentiles use the nearest-rank method over every reconcile recorded up to convergence. Heap figures come from `runtime.ReadMemStats` for the whole test process (including the controller-runtime client and cache), taken after a forced GC before creation and immediately after convergence.
 
+## API Versions: `v1alpha1`, `v1beta1`, CEL Validation, and Conversion
+
+RolloutGuard serves two identical API versions of `CanaryRollout` and `MetricTemplate`:
+
+| Version | Served | Storage | Role |
+| --- | --- | --- | --- |
+| `rollout.kayd.dev/v1alpha1` | yes | no | Spoke. Existing manifests, Helm installs, the controller, and `kubectl rolloutguard` keep using it unchanged. |
+| `rollout.kayd.dev/v1beta1` | yes | **yes** | Hub (`+kubebuilder:storageversion`). New objects are persisted as `v1beta1`. |
+
+Because the schemas are identical, conversion between the versions is a lossless copy. `v1beta1.CanaryRollout` and `v1beta1.MetricTemplate` implement `conversion.Hub`, and the `v1alpha1` types implement `conversion.Convertible` (`ConvertTo`/`ConvertFrom`) in `api/v1alpha1/*_conversion.go`.
+
+### Declarative CRD CEL validation
+
+Both versions carry `x-kubernetes-validations` rules, so the kube-apiserver enforces these invariants even when the admission webhooks are disabled or bypassed:
+
+| Field | Rule | Message |
+| --- | --- | --- |
+| `spec.targetRef` | `self == oldSelf` | `targetRef is immutable once created` |
+| `spec.trafficRouting` | `!has(self.headerRouting) || has(self.httpRouteRef)` | `headerRouting requires httpRouteRef` |
+| `spec.trafficRouting` | `!has(self.mirror) || !has(self.mirror.enabled) || !self.mirror.enabled || has(self.httpRouteRef)` | `mirror requires httpRouteRef` |
+| `spec.notifications.webhooks[]` | `self.url.startsWith('http://') || self.url.startsWith('https://')` | `webhook url must start with http:// or https://` |
+| `MetricTemplate` `spec` | `provider != 'prometheus'` requires `prometheus.query` | `prometheus.query is required when provider is prometheus` |
+| `MetricTemplate` `spec` | `provider != 'http'` requires `http.url` | `http.url is required when provider is http` |
+| `MetricTemplate` `spec` | `provider != 'job'` requires `job.image` | `job.image is required when provider is job` |
+
+The mirror rule also accepts a `mirror` block that omits `enabled` (which defaults to `false`). The `MetricTemplate` rules point at the nested provider fields (`prometheus.query`, `http.url`, `job.image`) because that is where the schema stores them.
+
+### Conversion webhook (optional)
+
+The generated CRDs in `config/crd/bases/` and `deploy/helm/rolloutguard/crds/` use the default `spec.conversion.strategy: None`. Kubernetes then serves either version by rewriting `apiVersion`, which is safe because the schemas match. This keeps webhook-free installs, `envtest`, and the `kind` e2e suite working, since Helm does not template files under `crds/`.
+
+To route conversion through the manager instead, enable the admission webhooks (`--enable-webhooks`, Helm `webhooks.enabled=true`) and apply the optional patches in `config/crd/patches/`:
+
+```bash
+# Point both CRDs at the manager's /convert endpoint (edit the service namespace/name if needed).
+kubectl patch crd canaryrollouts.rollout.kayd.dev --type=merge --patch-file config/crd/patches/webhook_in_canaryrollouts.yaml
+kubectl patch crd metrictemplates.rollout.kayd.dev --type=merge --patch-file config/crd/patches/webhook_in_metrictemplates.yaml
+
+# Optional: let cert-manager inject the serving CA bundle into the CRDs.
+kubectl patch crd canaryrollouts.rollout.kayd.dev --type=merge --patch-file config/crd/patches/cainjection_in_canaryrollouts.yaml
+kubectl patch crd metrictemplates.rollout.kayd.dev --type=merge --patch-file config/crd/patches/cainjection_in_metrictemplates.yaml
+```
+
+With `--enable-webhooks`, the manager registers the conversion endpoint with `ctrl.NewWebhookManagedBy(mgr, &v1beta1.CanaryRollout{}).Complete()` (and the same for `MetricTemplate`). controller-runtime v0.25.3 detects the hub-and-spoke types and serves `conversion.NewWebhookHandler` on `/convert`. The patches assume release name `rolloutguard` in namespace `rolloutguard-system`, where the webhook Service is `rolloutguard-webhook` and the cert-manager Certificate is `rolloutguard-serving-cert`. If the conversion webhook is unreachable while `strategy: Webhook` is set, reads of the non-storage version fail, so leave the default `None` unless the webhook is deployed.
+
+Example `v1beta1` resource:
+
+```yaml
+apiVersion: rollout.kayd.dev/v1beta1
+kind: CanaryRollout
+metadata:
+  name: checkout
+spec:
+  targetRef:
+    name: checkout
+  canaryImage: checkout:v2
+  steps:
+    - setWeight: 20
+    - setWeight: 100
+```
+
 ## Testing & Local Development
 
 ```bash

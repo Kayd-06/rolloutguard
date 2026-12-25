@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -34,6 +36,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	rolloutv1beta1 "github.com/Kayd-06/rolloutguard/api/v1beta1"
 	"github.com/Kayd-06/rolloutguard/internal/analysis"
 	"github.com/Kayd-06/rolloutguard/internal/controller"
 	"github.com/Kayd-06/rolloutguard/internal/notify"
@@ -50,6 +53,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(rolloutv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(rolloutv1beta1.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
 }
 
@@ -166,6 +170,16 @@ func main() {
 		if err = webhookv1alpha1.SetupMetricTemplateWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "MetricTemplate")
 			os.Exit(1)
+		}
+
+		// Register the CRD conversion webhook (/convert) for hub-and-spoke conversion between
+		// v1alpha1 (spoke) and v1beta1 (storage/hub). It is only used when the CRDs are patched
+		// to spec.conversion.strategy=Webhook (see config/crd/patches).
+		for _, hub := range []client.Object{&rolloutv1beta1.CanaryRollout{}, &rolloutv1beta1.MetricTemplate{}} {
+			if err = ctrl.NewWebhookManagedBy(mgr, hub).Complete(); err != nil {
+				setupLog.Error(err, "unable to register conversion webhook", "kind", fmt.Sprintf("%T", hub))
+				os.Exit(1)
+			}
 		}
 	}
 

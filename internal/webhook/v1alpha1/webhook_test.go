@@ -306,7 +306,10 @@ func TestAdmissionWebhooksEnvtest(t *testing.T) {
 				Provider: rolloutv1alpha1.MetricProviderPrometheus,
 			},
 		}
-		if err := k8sClient.Create(ctx, missingProm); err == nil || !strings.Contains(err.Error(), "prometheus configuration is required") {
+		if err := k8sClient.Create(ctx, missingProm); err == nil || (!strings.Contains(err.Error(), "prometheus configuration is required") &&
+			!strings.Contains(err.Error(), "prometheus.query is required when provider is prometheus")) {
+			// The CRD CEL rule rejects a missing prometheus spec before the validating webhook runs;
+			// either message proves the object is rejected.
 			t.Fatalf("expected missing prometheus spec error, got: %v", err)
 		}
 	})
