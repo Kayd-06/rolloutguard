@@ -23,6 +23,10 @@ import (
 	"strconv"
 	"strings"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,6 +35,41 @@ import (
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 )
+
+// tracer emits traffic-routing spans. It is a no-op unless the manager configures OpenTelemetry.
+var tracer = otel.Tracer("github.com/Kayd-06/rolloutguard/internal/traffic")
+
+// startRoutingSpan starts a traffic-routing span annotated with the rollout identity and routing backend.
+func startRoutingSpan(
+	ctx context.Context,
+	name string,
+	rollout *rolloutv1alpha1.CanaryRollout,
+	backend string,
+) (context.Context, trace.Span) {
+	attrs := []attribute.KeyValue{attribute.String("traffic.backend", backend)}
+	if rollout != nil {
+		attrs = append(attrs,
+			attribute.String("rollout.namespace", rollout.Namespace),
+			attribute.String("rollout.name", rollout.Name),
+		)
+	}
+	return tracer.Start(ctx, name, trace.WithAttributes(attrs...))
+}
+
+func endSpan(span trace.Span, err error) {
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	span.End()
+}
+
+func routingBackend(rollout *rolloutv1alpha1.CanaryRollout) string {
+	if usesGatewayAPI(rollout) {
+		return "gateway-api"
+	}
+	return "replica-ratio"
+}
 
 const (
 	baselineReplicasAnnotation = "rollout.kayd.dev/baseline-replicas"
@@ -77,7 +116,10 @@ func (h *HybridRouter) SetWeight(
 	rollout *rolloutv1alpha1.CanaryRollout,
 	stable, canary *appsv1.Deployment,
 	weight int32,
-) error {
+) (err error) {
+	ctx, span := startRoutingSpan(ctx, "traffic.SetWeight", rollout, routingBackend(rollout))
+	span.SetAttributes(attribute.Int("traffic.canary_weight", int(weight)))
+	defer func() { endSpan(span, err) }()
 	if usesGatewayAPI(rollout) {
 		return h.Gateway.SetWeight(ctx, rollout, stable, canary, weight)
 	}
@@ -89,7 +131,9 @@ func (h *HybridRouter) Reset(
 	ctx context.Context,
 	rollout *rolloutv1alpha1.CanaryRollout,
 	stable, canary *appsv1.Deployment,
-) error {
+) (err error) {
+	ctx, span := startRoutingSpan(ctx, "traffic.Reset", rollout, routingBackend(rollout))
+	defer func() { endSpan(span, err) }()
 	if usesGatewayAPI(rollout) {
 		return h.Gateway.Reset(ctx, rollout, stable, canary)
 	}
@@ -200,12 +244,20 @@ func (g *GatewayAPIRouter) updateHTTPRouteWeights(
 	stableWeight, canaryWeight int32,
 	ignoreNotFound bool,
 	resetHeaderRule bool,
-) error {
+) (err error) {
 	ref := rollout.Spec.TrafficRouting.HTTPRouteRef
 	routeNS := ref.Namespace
 	if routeNS == "" {
 		routeNS = rollout.Namespace
 	}
+
+	ctx, span := tracer.Start(ctx, "traffic.HTTPRouteUpdate", trace.WithAttributes(
+		attribute.String("httproute.namespace", routeNS),
+		attribute.String("httproute.name", ref.Name),
+		attribute.Int("traffic.stable_weight", int(stableWeight)),
+		attribute.Int("traffic.canary_weight", int(canaryWeight)),
+	))
+	defer func() { endSpan(span, err) }()
 
 	var route gatewayv1.HTTPRoute
 	key := types.NamespacedName{Namespace: routeNS, Name: ref.Name}
