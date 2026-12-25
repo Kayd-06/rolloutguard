@@ -1,0 +1,138 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: metrictemplates.rollout.kayd.dev
+spec:
+  group: rollout.kayd.dev
+  names:
+    kind: MetricTemplate
+    listKind: MetricTemplateList
+    plural: metrictemplates
+    shortNames:
+    - mt
+    singular: metrictemplate
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.provider
+      name: Provider
+      type: string
+    - jsonPath: .spec.interval
+      name: Interval
+      type: string
+    - jsonPath: .spec.failureLimit
+      name: FailureLimit
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: MetricTemplate is the Schema for the metrictemplates API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MetricTemplateSpec defines a reusable SLO metric check template.
+            properties:
+              failureLimit:
+                description: FailureLimit specifies how many consecutive failures
+                  are tolerated before failing the check.
+                format: int32
+                minimum: 1
+                type: integer
+              http:
+                description: HTTP configures the HTTP probe provider when Provider
+                  is "http".
+                properties:
+                  expectedStatus:
+                    description: ExpectedStatus is the expected HTTP response status
+                      code. Defaults to 200.
+                    format: int32
+                    maximum: 599
+                    minimum: 100
+                    type: integer
+                  method:
+                    description: Method is the HTTP method to use. Defaults to GET.
+                    type: string
+                  timeout:
+                    description: Timeout specifies the maximum duration for each HTTP
+                      probe request.
+                    type: string
+                  url:
+                    description: URL is the target HTTP endpoint to probe.
+                    minLength: 1
+                    type: string
+                required:
+                - url
+                type: object
+              interval:
+                description: Interval specifies how frequently to evaluate this metric
+                  during analysis.
+                type: string
+              prometheus:
+                description: Prometheus configures the Prometheus provider when Provider
+                  is "prometheus".
+                properties:
+                  address:
+                    description: Address is the base URL of the Prometheus server
+                      (e.g., http://prometheus.monitoring.svc:9090).
+                    minLength: 1
+                    type: string
+                  query:
+                    description: Query is the PromQL expression returning a scalar
+                      or single-element vector.
+                    minLength: 1
+                    type: string
+                required:
+                - address
+                - query
+                type: object
+              provider:
+                description: Provider selects the metric evaluation backend ("prometheus"
+                  or "http").
+                enum:
+                - prometheus
+                - http
+                type: string
+              successCondition:
+                description: SuccessCondition defines numeric thresholds for evaluating
+                  metric values.
+                properties:
+                  maxValue:
+                    description: MaxValue is the inclusive upper bound for a passing
+                      metric value (e.g. "0.05" or "250").
+                    pattern: ^-?[0-9]+(\.[0-9]+)?$
+                    type: string
+                  minValue:
+                    description: MinValue is the inclusive lower bound for a passing
+                      metric value (e.g. "0.99").
+                    pattern: ^-?[0-9]+(\.[0-9]+)?$
+                    type: string
+                type: object
+            required:
+            - provider
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

@@ -64,7 +64,6 @@ spec:
                   steps.
                 properties:
                   failureLimit:
-                    default: 1
                     description: FailureLimit is the number of failed analysis checks
                       allowed before triggering automatic rollback.
                     format: int32

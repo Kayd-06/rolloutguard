@@ -108,7 +108,6 @@ type AnalysisSpec struct {
 
 	// FailureLimit is the number of failed analysis checks allowed before triggering automatic rollback.
 	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:default=1
 	// +optional
 	FailureLimit int32 `json:"failureLimit,omitempty"`
 }

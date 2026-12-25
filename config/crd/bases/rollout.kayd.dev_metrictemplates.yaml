@@ -55,7 +55,6 @@ spec:
             description: MetricTemplateSpec defines a reusable SLO metric check template.
             properties:
               failureLimit:
-                default: 1
                 description: FailureLimit specifies how many consecutive failures
                   are tolerated before failing the check.
                 format: int32
@@ -66,7 +65,6 @@ spec:
                   is "http".
                 properties:
                   expectedStatus:
-                    default: 200
                     description: ExpectedStatus is the expected HTTP response status
                       code. Defaults to 200.
                     format: int32
@@ -74,7 +72,6 @@ spec:
                     minimum: 100
                     type: integer
                   method:
-                    default: GET
                     description: Method is the HTTP method to use. Defaults to GET.
                     type: string
                   timeout:

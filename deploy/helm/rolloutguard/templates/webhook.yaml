@@ -1,0 +1,151 @@
+{{- if .Values.webhooks.enabled -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ include "rolloutguard.fullname" . }}-mutating-webhook
+  labels:
+    {{- include "rolloutguard.labels" . | nindent 4 }}
+  {{- if .Values.webhooks.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "rolloutguard.fullname" . }}-serving-cert
+  {{- end }}
+webhooks:
+  - name: mcanaryrollout-v1alpha1.kb.io
+    admissionReviewVersions:
+      - v1
+    sideEffects: None
+    failurePolicy: Fail
+    clientConfig:
+      {{- if .Values.webhooks.caBundle }}
+      caBundle: {{ .Values.webhooks.caBundle }}
+      {{- end }}
+      service:
+        name: {{ include "rolloutguard.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /mutate-rollout-kayd-dev-v1alpha1-canaryrollout
+    rules:
+      - apiGroups:
+          - rollout.kayd.dev
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - canaryrollouts
+  - name: mmetrictemplate-v1alpha1.kb.io
+    admissionReviewVersions:
+      - v1
+    sideEffects: None
+    failurePolicy: Fail
+    clientConfig:
+      {{- if .Values.webhooks.caBundle }}
+      caBundle: {{ .Values.webhooks.caBundle }}
+      {{- end }}
+      service:
+        name: {{ include "rolloutguard.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /mutate-rollout-kayd-dev-v1alpha1-metrictemplate
+    rules:
+      - apiGroups:
+          - rollout.kayd.dev
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - metrictemplates
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ include "rolloutguard.fullname" . }}-validating-webhook
+  labels:
+    {{- include "rolloutguard.labels" . | nindent 4 }}
+  {{- if .Values.webhooks.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "rolloutguard.fullname" . }}-serving-cert
+  {{- end }}
+webhooks:
+  - name: vcanaryrollout-v1alpha1.kb.io
+    admissionReviewVersions:
+      - v1
+    sideEffects: None
+    failurePolicy: Fail
+    clientConfig:
+      {{- if .Values.webhooks.caBundle }}
+      caBundle: {{ .Values.webhooks.caBundle }}
+      {{- end }}
+      service:
+        name: {{ include "rolloutguard.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-rollout-kayd-dev-v1alpha1-canaryrollout
+    rules:
+      - apiGroups:
+          - rollout.kayd.dev
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - canaryrollouts
+  - name: vmetrictemplate-v1alpha1.kb.io
+    admissionReviewVersions:
+      - v1
+    sideEffects: None
+    failurePolicy: Fail
+    clientConfig:
+      {{- if .Values.webhooks.caBundle }}
+      caBundle: {{ .Values.webhooks.caBundle }}
+      {{- end }}
+      service:
+        name: {{ include "rolloutguard.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-rollout-kayd-dev-v1alpha1-metrictemplate
+    rules:
+      - apiGroups:
+          - rollout.kayd.dev
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - metrictemplates
+{{- if .Values.webhooks.certManager.enabled }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "rolloutguard.fullname" . }}-serving-cert
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rolloutguard.labels" . | nindent 4 }}
+spec:
+  dnsNames:
+    - {{ include "rolloutguard.fullname" . }}-webhook.{{ .Release.Namespace }}.svc
+    - {{ include "rolloutguard.fullname" . }}-webhook.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    {{- if .Values.webhooks.certManager.issuerRef }}
+    {{- toYaml .Values.webhooks.certManager.issuerRef | nindent 4 }}
+    {{- else }}
+    kind: Issuer
+    name: {{ include "rolloutguard.fullname" . }}-selfsigned-issuer
+    {{- end }}
+  secretName: {{ include "rolloutguard.webhookCertSecretName" . }}
+{{- if not .Values.webhooks.certManager.issuerRef }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "rolloutguard.fullname" . }}-selfsigned-issuer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rolloutguard.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+{{- end }}
+{{- end }}
+{{- end }}

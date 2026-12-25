@@ -48,14 +48,12 @@ type HTTPProviderSpec struct {
 	URL string `json:"url"`
 
 	// Method is the HTTP method to use. Defaults to GET.
-	// +kubebuilder:default="GET"
 	// +optional
 	Method string `json:"method,omitempty"`
 
 	// ExpectedStatus is the expected HTTP response status code. Defaults to 200.
 	// +kubebuilder:validation:Minimum=100
 	// +kubebuilder:validation:Maximum=599
-	// +kubebuilder:default=200
 	// +optional
 	ExpectedStatus int32 `json:"expectedStatus,omitempty"`
 
@@ -101,7 +99,6 @@ type MetricTemplateSpec struct {
 
 	// FailureLimit specifies how many consecutive failures are tolerated before failing the check.
 	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:default=1
 	// +optional
 	FailureLimit int32 `json:"failureLimit,omitempty"`
 }
