@@ -104,7 +104,7 @@ jobs:
         uses: helm/kind-action@v1
         with:
           cluster_name: rolloutguard-e2e
-      - name: Run live kind e2e (canary promotion + SLO automatic rollback)
+      - name: Run live kind e2e (Gateway API weights + live Prometheus PromQL gating + crash recovery)
         env:
           KIND_CLUSTER_NAME: rolloutguard-e2e
         run: bash test/e2e/run-kind-e2e.sh
