@@ -201,7 +201,7 @@ kubectl rollout status deployment/demo-app -n "$NAMESPACE" --timeout=90s
 # ---------------------------------------------------------------------------
 
 phase() { kubectl get canaryrollout demo-app -n "$NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null || true; }
-step_index() { kubectl get canaryrollout demo-app -n "$NAMESPACE" -o jsonpath='{.status.currentStepIndex}' 2>/dev/null || true; }
+step_index() { local v; v="$(kubectl get canaryrollout demo-app -n "$NAMESPACE" -o jsonpath='{.status.currentStepIndex}' 2>/dev/null || true)"; echo "${v:-0}"; }
 current_weight() { kubectl get canaryrollout demo-app -n "$NAMESPACE" -o jsonpath='{.status.currentWeight}' 2>/dev/null || true; }
 
 # route_weights prints "<stableWeight>/<canaryWeight>" from the HTTPRoute backendRefs.
