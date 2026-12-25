@@ -36,6 +36,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	"github.com/Kayd-06/rolloutguard/internal/analysis"
+	"github.com/Kayd-06/rolloutguard/internal/metrics"
+	"github.com/Kayd-06/rolloutguard/internal/traffic"
 )
 
 const (
@@ -80,6 +83,7 @@ type CanaryRolloutReconciler struct {
 // +kubebuilder:rbac:groups=rollout.kayd.dev,resources=canaryrollouts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=rollout.kayd.dev,resources=metrictemplates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -143,6 +147,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.CurrentStepIndex = 0
 		rollout.Status.CurrentWeight = 0
 		rollout.Status.FailedChecks = 0
+		rollout.Status.LastAnalysisMessage = ""
 		rollout.Status.StepStartedAt = nil
 		rollout.Status.CanaryImage = rollout.Spec.CanaryImage
 		rollout.Status.ObservedGeneration = rollout.Generation
@@ -169,6 +174,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		log.Info("rollout abort requested; transitioning to RollingBack")
 		rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
 		rollout.Status.ObservedGeneration = rollout.Generation
+		metrics.RecordRollback(rollout.Namespace, rollout.Name, "abort")
 		setCondition(&rollout, ConditionProgressing, metav1.ConditionTrue, "RolloutAborted", "Abort requested; rolling back to stable")
 		setCondition(&rollout, ConditionPaused, metav1.ConditionFalse, "RolloutAborted", "Abort overrides paused state")
 		r.recordEvent(&rollout, corev1.EventTypeWarning, "RolloutAborted", "Manual abort requested; rolling back to stable")
@@ -241,6 +247,7 @@ func (r *CanaryRolloutReconciler) reconcileDelete(ctx context.Context, rollout *
 		}
 	}
 
+	metrics.ClearRolloutPhase(rollout.Namespace, rollout.Name)
 	controllerutil.RemoveFinalizer(rollout, FinalizerName)
 	if err := r.Update(ctx, rollout); err != nil {
 		if apierrors.IsConflict(err) {
@@ -370,6 +377,8 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		return ctrl.Result{}, fmt.Errorf("evaluate analysis for %s/%s: %w", rollout.Namespace, rollout.Name, err)
 	}
 
+	rollout.Status.LastAnalysisMessage = result.Message
+
 	if !result.Passed {
 		rollout.Status.FailedChecks++
 		limit := FailureLimitFor(rollout)
@@ -380,6 +389,7 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 
 		if rollout.Status.FailedChecks >= limit {
 			rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
+			metrics.RecordRollback(rollout.Namespace, rollout.Name, "slo_breach")
 			setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "RollbackTriggered",
 				fmt.Sprintf("Failure limit reached (%d/%d): %s", rollout.Status.FailedChecks, limit, result.Message))
 			r.recordEvent(rollout, corev1.EventTypeWarning, "RollbackTriggered",
@@ -405,6 +415,10 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		}
 	}
 
+	if rollout.Spec.Analysis != nil && len(rollout.Spec.Analysis.Templates) > 0 {
+		r.recordEvent(rollout, corev1.EventTypeNormal, "AnalysisPassed", result.Message)
+	}
+	metrics.RecordStepPromotion(rollout.Namespace, rollout.Name)
 	rollout.Status.CurrentStepIndex++
 	rollout.Status.StepStartedAt = nil
 	rollout.Status.ObservedGeneration = rollout.Generation
@@ -711,6 +725,9 @@ func copyStringMap(in map[string]string) map[string]string {
 }
 
 func (r *CanaryRolloutReconciler) updateStatus(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (ctrl.Result, error) {
+	if rollout.Status.Phase != "" {
+		metrics.SetRolloutPhase(rollout.Namespace, rollout.Name, rollout.Status.Phase)
+	}
 	if err := r.Status().Update(ctx, rollout); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
@@ -724,14 +741,14 @@ func (r *CanaryRolloutReconciler) router() TrafficRouter {
 	if r.Router != nil {
 		return r.Router
 	}
-	return NewReplicaTrafficRouter(r.Client)
+	return traffic.NewHybridRouter(r.Client, NewReplicaTrafficRouter(r.Client))
 }
 
 func (r *CanaryRolloutReconciler) analyzer() Analyzer {
 	if r.Analyzer != nil {
 		return r.Analyzer
 	}
-	return NoopAnalyzer{}
+	return analysis.NewTemplateAnalyzer(r.Client)
 }
 
 func (r *CanaryRolloutReconciler) now() time.Time {
