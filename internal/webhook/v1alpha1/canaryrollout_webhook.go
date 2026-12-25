@@ -134,6 +134,11 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 	if hasHeaderRouting {
 		allErrs = append(allErrs, validateHeaderRouting(obj.Spec.TrafficRouting, specPath.Child("trafficRouting"))...)
 	}
+	hasMirror := obj.Spec.TrafficRouting != nil && obj.Spec.TrafficRouting.Mirror != nil
+	if hasMirror {
+		allErrs = append(allErrs, validateMirror(obj.Spec.TrafficRouting, specPath.Child("trafficRouting"))...)
+	}
+	mirrorEnabled := hasMirror && obj.Spec.TrafficRouting.Mirror.Enabled
 
 	stepsPath := specPath.Child("steps")
 	if len(obj.Spec.Steps) == 0 {
@@ -153,8 +158,9 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 		}
 		lastIdx := len(obj.Spec.Steps) - 1
 		lastStep := obj.Spec.Steps[lastIdx]
-		// Allow a 0% final step only when paired with headerRouting + manualGate (dark-launch QA gate).
-		allowZeroFinal := hasHeaderRouting && lastStep.ManualGate
+		// Allow a 0% final step only when paired with headerRouting or enabled traffic mirroring,
+		// plus manualGate (dark-launch QA gate).
+		allowZeroFinal := (hasHeaderRouting || mirrorEnabled) && lastStep.ManualGate
 		if lastStep.SetWeight <= 0 && !allowZeroFinal {
 			allErrs = append(allErrs, field.Invalid(stepsPath.Index(lastIdx).Child("setWeight"),
 				lastStep.SetWeight, "final step setWeight must be greater than 0"))
@@ -229,6 +235,21 @@ func validateHeaderRouting(tr *rolloutv1alpha1.TrafficRoutingSpec, trPath *field
 			[]string{string(rolloutv1alpha1.HeaderMatchExact), string(rolloutv1alpha1.HeaderMatchRegularExpression)}))
 	}
 
+	return errs
+}
+
+func validateMirror(tr *rolloutv1alpha1.TrafficRoutingSpec, trPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	m := tr.Mirror
+	mPath := trPath.Child("mirror")
+
+	if m.Enabled && (tr.HTTPRouteRef == nil || strings.TrimSpace(tr.HTTPRouteRef.Name) == "") {
+		errs = append(errs, field.Required(trPath.Child("httpRouteRef"),
+			"mirror.enabled requires trafficRouting.httpRouteRef to be configured"))
+	}
+	if m.Percent != nil && (*m.Percent < 1 || *m.Percent > 100) {
+		errs = append(errs, field.Invalid(mPath.Child("percent"), *m.Percent, "percent must be between 1 and 100"))
+	}
 	return errs
 }
 

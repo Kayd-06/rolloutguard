@@ -147,6 +147,13 @@ func usesGatewayAPI(rollout *rolloutv1alpha1.CanaryRollout) bool {
 		rollout.Spec.TrafficRouting.HTTPRouteRef.Name != ""
 }
 
+// usesMirroring reports whether rollout enables Gateway API traffic mirroring to the canary Service.
+func usesMirroring(rollout *rolloutv1alpha1.CanaryRollout) bool {
+	return usesGatewayAPI(rollout) &&
+		rollout.Spec.TrafficRouting.Mirror != nil &&
+		rollout.Spec.TrafficRouting.Mirror.Enabled
+}
+
 func usesHeaderRouting(rollout *rolloutv1alpha1.CanaryRollout) bool {
 	return usesGatewayAPI(rollout) &&
 		rollout.Spec.TrafficRouting.HeaderRouting != nil &&
@@ -173,10 +180,10 @@ func (g *GatewayAPIRouter) SetWeight(
 	canaryWeight := clamped
 
 	// Ensure canary Deployment is scaled up to serve traffic when canaryWeight > 0
-	// or when header-based canary routing is active (dark launch at 0% public weight).
+	// or when header-based canary routing or traffic mirroring is active (dark launch at 0% public weight).
 	if canary != nil {
 		desiredCanaryReplicas := int32(0)
-		if canaryWeight > 0 || usesHeaderRouting(rollout) {
+		if canaryWeight > 0 || usesHeaderRouting(rollout) || usesMirroring(rollout) {
 			desiredCanaryReplicas = 1
 			if base := baselineFromRollout(rollout, stable); base > 1 && canaryWeight >= 50 {
 				desiredCanaryReplicas = base
@@ -282,6 +289,14 @@ func (g *GatewayAPIRouter) updateHTTPRouteWeights(
 		RemoveHTTPRouteHeaderRule(routeCopy)
 	} else {
 		ApplyHTTPRouteHeaderRule(routeCopy, canarySvc, rollout.Spec.TrafficRouting.HeaderRouting)
+	}
+
+	// Mirror live traffic to the canary only while the canary is not fully promoted (weight < 100)
+	// and the route is not being reset. Otherwise strip any managed mirror filter.
+	if !resetHeaderRule && canaryWeight < 100 && usesMirroring(rollout) {
+		ApplyHTTPRouteMirror(routeCopy, canarySvc, rollout.Spec.TrafficRouting.Mirror)
+	} else {
+		RemoveHTTPRouteMirror(routeCopy, canarySvc)
 	}
 
 	if err := g.Client.Update(ctx, routeCopy); err != nil {
@@ -463,6 +478,130 @@ func RemoveHTTPRouteHeaderRule(route *gatewayv1.HTTPRoute) bool {
 	}
 	if removed {
 		route.Spec.Rules = filtered
+	}
+	return removed
+}
+
+// mirrorPercent returns the configured mirror percentage, defaulting to 100 when omitted.
+func mirrorPercent(mirror *rolloutv1alpha1.TrafficMirrorSpec) int32 {
+	if mirror != nil && mirror.Percent != nil {
+		return clampWeight(*mirror.Percent)
+	}
+	return 100
+}
+
+// findCanaryBackendRef returns a copy of the first canary Service backendRef on a non-managed rule.
+func findCanaryBackendRef(route *gatewayv1.HTTPRoute, canarySvc string) *gatewayv1.BackendObjectReference {
+	for i := range route.Spec.Rules {
+		if IsManagedHeaderRule(&route.Spec.Rules[i]) {
+			continue
+		}
+		for j := range route.Spec.Rules[i].BackendRefs {
+			ref := &route.Spec.Rules[i].BackendRefs[j]
+			if ref.Kind != nil && *ref.Kind != "" && *ref.Kind != "Service" {
+				continue
+			}
+			if string(ref.Name) == canarySvc {
+				objRef := ref.BackendObjectReference
+				return objRef.DeepCopy()
+			}
+		}
+	}
+	return nil
+}
+
+func mirrorTargetsCanary(f *gatewayv1.HTTPRouteFilter, canarySvc string) bool {
+	return f != nil && f.Type == gatewayv1.HTTPRouteFilterRequestMirror && f.RequestMirror != nil &&
+		string(f.RequestMirror.BackendRef.Name) == canarySvc
+}
+
+// ApplyHTTPRouteMirror idempotently ensures every non-managed (primary) HTTPRoute rule carries a
+// RequestMirror filter targeting canarySvc with the configured percent. User-defined filters are preserved.
+// Returns true when the mirror filter is present on at least one rule.
+func ApplyHTTPRouteMirror(route *gatewayv1.HTTPRoute, canarySvc string, mirror *rolloutv1alpha1.TrafficMirrorSpec) bool {
+	if route == nil {
+		return false
+	}
+	canaryRef := findCanaryBackendRef(route, canarySvc)
+	if canaryRef == nil {
+		return false
+	}
+	percent := mirrorPercent(mirror)
+	applied := false
+	for i := range route.Spec.Rules {
+		rule := &route.Spec.Rules[i]
+		if IsManagedHeaderRule(rule) {
+			continue
+		}
+		applied = true
+		found := false
+		for k := range rule.Filters {
+			f := &rule.Filters[k]
+			if !mirrorTargetsCanary(f, canarySvc) {
+				continue
+			}
+			if found {
+				continue
+			}
+			found = true
+			p := percent
+			f.RequestMirror.Percent = &p
+			f.RequestMirror.Fraction = nil
+			f.RequestMirror.BackendRef = *canaryRef.DeepCopy()
+		}
+		if !found {
+			p := percent
+			rule.Filters = append(rule.Filters, gatewayv1.HTTPRouteFilter{
+				Type: gatewayv1.HTTPRouteFilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: *canaryRef.DeepCopy(),
+					Percent:    &p,
+				},
+			})
+		} else {
+			// Drop duplicate managed mirror filters, keeping the first.
+			kept := rule.Filters[:0:0]
+			seen := false
+			for k := range rule.Filters {
+				if mirrorTargetsCanary(&rule.Filters[k], canarySvc) {
+					if seen {
+						continue
+					}
+					seen = true
+				}
+				kept = append(kept, rule.Filters[k])
+			}
+			rule.Filters = kept
+		}
+	}
+	return applied
+}
+
+// RemoveHTTPRouteMirror strips RolloutGuard-managed RequestMirror filters targeting canarySvc from
+// every rule, leaving user-defined filters untouched. Returns true if any filter was removed.
+func RemoveHTTPRouteMirror(route *gatewayv1.HTTPRoute, canarySvc string) bool {
+	if route == nil {
+		return false
+	}
+	removed := false
+	for i := range route.Spec.Rules {
+		rule := &route.Spec.Rules[i]
+		if len(rule.Filters) == 0 {
+			continue
+		}
+		kept := make([]gatewayv1.HTTPRouteFilter, 0, len(rule.Filters))
+		for k := range rule.Filters {
+			if mirrorTargetsCanary(&rule.Filters[k], canarySvc) {
+				removed = true
+				continue
+			}
+			kept = append(kept, rule.Filters[k])
+		}
+		if len(kept) == 0 {
+			rule.Filters = nil
+		} else {
+			rule.Filters = kept
+		}
 	}
 	return removed
 }

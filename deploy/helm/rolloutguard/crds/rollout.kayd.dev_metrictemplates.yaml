@@ -89,6 +89,81 @@ spec:
                 description: Interval specifies how frequently to evaluate this metric
                   during analysis.
                 type: string
+              job:
+                description: |-
+                  Job configures the Kubernetes Job analysis provider when Provider is "job".
+                  The check stays pending while the Job runs, passes when the Job succeeds, and fails when the Job fails.
+                properties:
+                  activeDeadlineSeconds:
+                    default: 120
+                    description: ActiveDeadlineSeconds bounds the Job runtime in seconds
+                      (10-3600). Defaults to 120.
+                    format: int64
+                    maximum: 3600
+                    minimum: 10
+                    type: integer
+                  args:
+                    description: |-
+                      Args optionally overrides the container arguments. Supports Go template variables
+                      {{.Namespace}}, {{.Rollout}}, {{.CanaryService}}, {{.StableService}}, {{.CanaryImage}}, and {{.StepIndex}}.
+                    items:
+                      type: string
+                    type: array
+                  backoffLimit:
+                    default: 0
+                    description: |-
+                      BackoffLimit is the number of retries before the Job is marked failed (0-6). Defaults to 0 so a
+                      failed smoke test fails fast.
+                    format: int32
+                    maximum: 6
+                    minimum: 0
+                    type: integer
+                  command:
+                    description: Command optionally overrides the container entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  env:
+                    description: Env lists environment variables passed to the container.
+                      Values support the same Go template variables as Args.
+                    items:
+                      description: JobEnvVar is an environment variable passed to
+                        a Job analysis container.
+                      properties:
+                        name:
+                          description: Name of the environment variable.
+                          minLength: 1
+                          type: string
+                        value:
+                          description: |-
+                            Value of the environment variable. Supports Go template variables
+                            {{.Namespace}}, {{.Rollout}}, {{.CanaryService}}, {{.StableService}}, {{.CanaryImage}}, and {{.StepIndex}}.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                  image:
+                    description: Image is the container image run by the analysis
+                      Job.
+                    minLength: 1
+                    type: string
+                  serviceAccountName:
+                    description: ServiceAccountName optionally sets the ServiceAccount
+                      used by the analysis Job pods.
+                    type: string
+                  ttlSecondsAfterFinished:
+                    default: 300
+                    description: |-
+                      TTLSecondsAfterFinished is how long finished analysis Jobs are retained before automatic cleanup (0-86400).
+                      Defaults to 300.
+                    format: int32
+                    maximum: 86400
+                    minimum: 0
+                    type: integer
+                required:
+                - image
+                type: object
               prometheus:
                 description: Prometheus configures the Prometheus provider when Provider
                   is "prometheus".
@@ -114,11 +189,12 @@ spec:
                 - query
                 type: object
               provider:
-                description: Provider selects the metric evaluation backend ("prometheus"
-                  or "http").
+                description: Provider selects the metric evaluation backend ("prometheus",
+                  "http", or "job").
                 enum:
                 - prometheus
                 - http
+                - job
                 type: string
               successCondition:
                 description: SuccessCondition defines numeric thresholds for evaluating

@@ -283,6 +283,27 @@ spec:
                     required:
                     - name
                     type: object
+                  mirror:
+                    description: |-
+                      Mirror optionally configures Gateway API traffic mirroring (RequestMirror), copying a
+                      percentage of live requests to the canary Service without changing the weighted split.
+                      Combined with a 0% step this enables dark launches that exercise the canary with real
+                      production traffic before any user receives a canary response. Requires HTTPRouteRef.
+                    properties:
+                      enabled:
+                        description: Enabled turns traffic mirroring on. When false,
+                          any RolloutGuard-managed RequestMirror filter is removed.
+                        type: boolean
+                      percent:
+                        default: 100
+                        description: |-
+                          Percent is the percentage of requests (1-100) mirrored to the canary Service.
+                          When omitted, 100% of requests are mirrored.
+                        format: int32
+                        maximum: 100
+                        minimum: 1
+                        type: integer
+                    type: object
                   stableServiceName:
                     description: |-
                       StableServiceName is the backend Service name for stable traffic in the HTTPRoute.

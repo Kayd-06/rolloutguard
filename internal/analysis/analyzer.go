@@ -41,6 +41,7 @@ import (
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	"github.com/Kayd-06/rolloutguard/internal/metrics"
+	"github.com/Kayd-06/rolloutguard/internal/traffic"
 )
 
 // tracer emits SLO analysis spans. It is a no-op unless the manager configures OpenTelemetry.
@@ -48,6 +49,8 @@ var tracer = otel.Tracer("github.com/Kayd-06/rolloutguard/internal/analysis")
 
 func resultLabel(res Result) string {
 	switch {
+	case res.Pending:
+		return "pending"
 	case res.Inconclusive:
 		return "inconclusive"
 	case res.Passed:
@@ -69,7 +72,13 @@ var errEmptyPrometheusVector = errors.New("prometheus query returned empty vecto
 type Result struct {
 	Passed       bool
 	Inconclusive bool
-	Message      string
+	// Pending is true when an asynchronous check (for example a Kubernetes Job analysis) is still
+	// running. A pending result is neither a pass nor a failure and must not count against
+	// failure or inconclusive limits.
+	Pending bool
+	Message string
+	// JobName is the analysis Job evaluated by the job provider (empty for other providers).
+	JobName string
 }
 
 // TemplateVars holds values substituted into MetricTemplate queries and URLs.
@@ -80,6 +89,18 @@ type TemplateVars struct {
 	CanaryDeployment string
 	StableImage      string
 	CanaryImage      string
+
+	// Rollout is an alias of RolloutName, available as {{.Rollout}} in Job analysis args and env.
+	Rollout string
+	// CanaryService is the canary backend Service name ({{.CanaryService}}).
+	CanaryService string
+	// StableService is the stable backend Service name ({{.StableService}}).
+	StableService string
+	// StepIndex is the zero-based index of the rollout step being analyzed ({{.StepIndex}}).
+	StepIndex int32
+
+	// rollout carries the CanaryRollout being evaluated for providers that create Kubernetes objects.
+	rollout *rolloutv1alpha1.CanaryRollout
 }
 
 // TemplateAnalyzer evaluates MetricTemplate resources referenced by a CanaryRollout.
@@ -124,6 +145,7 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 
 	vars := BuildTemplateVars(rollout)
 	summaries := make([]string, 0, len(rollout.Spec.Analysis.Templates))
+	pending := make([]string, 0)
 
 	for _, ref := range rollout.Spec.Analysis.Templates {
 		ns := ref.Namespace
@@ -136,7 +158,11 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 			return Result{}, fmt.Errorf("get MetricTemplate %s: %w", key.String(), err)
 		}
 
-		res := a.evaluateTemplate(ctx, &tmpl, vars)
+		res := a.evaluateTemplate(ctx, &tmpl, jobTemplateVars(vars, rollout))
+		if res.Pending {
+			pending = append(pending, fmt.Sprintf("template %s (%s): %s", tmpl.Name, tmpl.Spec.Provider, res.Message))
+			continue
+		}
 		if !res.Passed {
 			return Result{
 				Passed:       false,
@@ -145,6 +171,13 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 			}, nil
 		}
 		summaries = append(summaries, fmt.Sprintf("%s=%s", tmpl.Name, res.Message))
+	}
+
+	if len(pending) > 0 {
+		return Result{
+			Pending: true,
+			Message: strings.Join(pending, "; "),
+		}, nil
 	}
 
 	return Result{
@@ -174,6 +207,11 @@ func (a *TemplateAnalyzer) evaluateTemplate(
 		res, metricResult = a.evaluatePrometheus(ctx, tmpl, vars)
 	case rolloutv1alpha1.MetricProviderHTTP:
 		res, metricResult = a.evaluateHTTP(ctx, tmpl, vars)
+	case rolloutv1alpha1.MetricProviderJob:
+		res, metricResult = a.evaluateJob(ctx, tmpl, vars)
+		if res.JobName != "" {
+			span.SetAttributes(attribute.String("analysis.job_name", res.JobName))
+		}
 	default:
 		res = Result{Passed: false, Message: fmt.Sprintf("unsupported provider %q", tmpl.Spec.Provider)}
 		metricResult = "error"
@@ -408,9 +446,14 @@ func (a *TemplateAnalyzer) evaluateHTTP(
 
 // BuildTemplateVars constructs template substitution variables from a CanaryRollout.
 func BuildTemplateVars(rollout *rolloutv1alpha1.CanaryRollout) TemplateVars {
+	stableSvc, canarySvc := traffic.ResolveServiceNames(rollout)
 	return TemplateVars{
 		Namespace:        rollout.Namespace,
 		RolloutName:      rollout.Name,
+		Rollout:          rollout.Name,
+		StableService:    stableSvc,
+		CanaryService:    canarySvc,
+		StepIndex:        rollout.Status.CurrentStepIndex,
 		TargetDeployment: rollout.Spec.TargetRef.Name,
 		CanaryDeployment: rollout.Name + "-canary",
 		StableImage:      rollout.Status.StableImage,
