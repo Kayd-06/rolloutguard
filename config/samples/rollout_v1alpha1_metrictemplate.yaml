@@ -1,0 +1,17 @@
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: MetricTemplate
+metadata:
+  name: http-error-rate
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc.cluster.local:9090
+    query: |
+      sum(rate(http_requests_total{app="sample-api",status=~"5.."}[2m]))
+      /
+      clamp_min(sum(rate(http_requests_total{app="sample-api"}[2m])), 1)
+  successCondition:
+    maxValue: "0.01"
+  interval: 15s
+  failureLimit: 2
