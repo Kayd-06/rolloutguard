@@ -160,6 +160,119 @@ type AnalysisSpec struct {
 	InconclusiveLimit int32 `json:"inconclusiveLimit,omitempty"`
 }
 
+// NotificationEvent is a rollout lifecycle event that can be delivered to a notification webhook.
+// +kubebuilder:validation:Enum=RolloutStarted;StepPromoted;ManualGateWaiting;RolloutCompleted;RolloutRolledBack;RolloutAborted
+type NotificationEvent string
+
+// Lifecycle events delivered to notification webhooks.
+const (
+	// EventRolloutStarted is emitted when a rollout cycle finishes initialization and begins shifting traffic.
+	EventRolloutStarted NotificationEvent = "RolloutStarted"
+	// EventStepPromoted is emitted when a rollout advances past a step.
+	EventStepPromoted NotificationEvent = "StepPromoted"
+	// EventManualGateWaiting is emitted when a rollout starts waiting at a manual approval gate.
+	EventManualGateWaiting NotificationEvent = "ManualGateWaiting"
+	// EventRolloutCompleted is emitted when a rollout completes and the canary image is promoted.
+	EventRolloutCompleted NotificationEvent = "RolloutCompleted"
+	// EventRolloutRolledBack is emitted when a rollout is automatically rolled back (for example, on SLO breach).
+	EventRolloutRolledBack NotificationEvent = "RolloutRolledBack"
+	// EventRolloutAborted is emitted when a rollout is rolled back because of spec.abort.
+	EventRolloutAborted NotificationEvent = "RolloutAborted"
+)
+
+// WebhookSecretRef references a key in a Secret in the CanaryRollout namespace used to HMAC-sign webhook deliveries.
+type WebhookSecretRef struct {
+	// Name of the Secret containing the signing key.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Key within the Secret data containing the HMAC-SHA256 signing key.
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
+}
+
+// WebhookNotificationSpec configures a single HTTP webhook endpoint receiving rollout lifecycle events.
+type WebhookNotificationSpec struct {
+	// Name uniquely identifies this webhook within the CanaryRollout.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// URL is the http:// or https:// endpoint that receives HTTP POST deliveries.
+	// +kubebuilder:validation:MinLength=1
+	URL string `json:"url"`
+
+	// SecretRef optionally references the HMAC-SHA256 signing key. When omitted, deliveries are unsigned.
+	// +optional
+	SecretRef *WebhookSecretRef `json:"secretRef,omitempty"`
+
+	// Events lists the lifecycle events this webhook subscribes to. When empty, all events are delivered.
+	// +optional
+	// +listType=set
+	Events []NotificationEvent `json:"events,omitempty"`
+
+	// TimeoutSeconds is the per-attempt HTTP timeout for this webhook (1-30). Defaults to 5.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=30
+	// +kubebuilder:default=5
+	// +optional
+	TimeoutSeconds *int32 `json:"timeoutSeconds,omitempty"`
+}
+
+// NotificationsSpec configures outbound notifications for rollout lifecycle events.
+type NotificationsSpec struct {
+	// Webhooks lists HTTP webhook endpoints notified on rollout lifecycle events.
+	// +optional
+	Webhooks []WebhookNotificationSpec `json:"webhooks,omitempty"`
+}
+
+// RolloutOutcome is the terminal outcome of a completed rollout cycle recorded in revision history.
+// +kubebuilder:validation:Enum=Completed;RolledBack;Aborted
+type RolloutOutcome string
+
+// Terminal rollout outcomes recorded in status.history.
+const (
+	// OutcomeCompleted indicates the canary image was promoted to the stable Deployment.
+	OutcomeCompleted RolloutOutcome = "Completed"
+	// OutcomeRolledBack indicates the rollout was automatically rolled back to the stable image.
+	OutcomeRolledBack RolloutOutcome = "RolledBack"
+	// OutcomeAborted indicates the rollout was rolled back because spec.abort was set.
+	OutcomeAborted RolloutOutcome = "Aborted"
+)
+
+// RolloutHistoryEntry records one terminal rollout cycle in status.history.
+type RolloutHistoryEntry struct {
+	// Revision is the monotonically increasing revision number of this rollout cycle (starting at 1).
+	Revision int64 `json:"revision"`
+
+	// Image is the canary (target) image of this rollout cycle.
+	Image string `json:"image"`
+
+	// PreviousImage is the stable image that was running before this rollout cycle.
+	// +optional
+	PreviousImage string `json:"previousImage,omitempty"`
+
+	// Outcome is the terminal outcome of the rollout cycle.
+	Outcome RolloutOutcome `json:"outcome"`
+
+	// StartedAt is the time the rollout cycle started.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// FinishedAt is the time the rollout cycle reached its terminal outcome.
+	FinishedAt metav1.Time `json:"finishedAt"`
+
+	// FinalStepIndex is the zero-based step index at which the rollout cycle finished.
+	FinalStepIndex int32 `json:"finalStepIndex"`
+
+	// Reason is a short machine-readable reason for the outcome.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// Message is a human-readable description of the outcome.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // CanaryRolloutSpec defines the desired state of CanaryRollout.
 type CanaryRolloutSpec struct {
 	// TargetRef identifies the stable Deployment to progressively roll out.
@@ -188,6 +301,18 @@ type CanaryRolloutSpec struct {
 	// Abort triggers an immediate rollback to the stable image and marks the rollout Degraded.
 	// +optional
 	Abort bool `json:"abort,omitempty"`
+
+	// Notifications optionally configures HTTP webhook alerts for rollout lifecycle events.
+	// +optional
+	Notifications *NotificationsSpec `json:"notifications,omitempty"`
+
+	// RevisionHistoryLimit is the maximum number of terminal rollout cycles retained in status.history (1-50).
+	// Defaults to 10. The most recent entries are kept.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=50
+	// +kubebuilder:default=10
+	// +optional
+	RevisionHistoryLimit *int32 `json:"revisionHistoryLimit,omitempty"`
 }
 
 // CanaryRolloutStatus defines the observed state of CanaryRollout.
@@ -236,6 +361,10 @@ type CanaryRolloutStatus struct {
 	// awaiting `kubectl rolloutguard promote`.
 	// +optional
 	WaitingForApproval bool `json:"waitingForApproval,omitempty"`
+	// History records the most recent terminal rollout cycles (Completed, RolledBack, or Aborted),
+	// oldest first, bounded by spec.revisionHistoryLimit.
+	// +optional
+	History []RolloutHistoryEntry `json:"history,omitempty"`
 
 	// Conditions represent the latest available observations of the rollout's state.
 	// +listType=map

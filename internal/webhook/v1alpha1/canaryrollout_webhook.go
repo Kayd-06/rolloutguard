@@ -20,6 +20,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -38,6 +39,13 @@ import (
 const (
 	defaultAnalysisFailureLimit = int32(3)
 	defaultStepPauseDuration    = 30 * time.Second
+
+	defaultRevisionHistoryLimit  = int32(10)
+	minRevisionHistoryLimit      = int32(1)
+	maxRevisionHistoryLimit      = int32(50)
+	defaultWebhookTimeoutSeconds = int32(5)
+	minWebhookTimeoutSeconds     = int32(1)
+	maxWebhookTimeoutSeconds     = int32(30)
 )
 
 // SetupCanaryRolloutWebhookWithManager registers defaulting and validating webhooks for CanaryRollout.
@@ -63,6 +71,18 @@ func (d *CanaryRolloutCustomDefaulter) Default(_ context.Context, obj *rolloutv1
 	if obj.Spec.TrafficRouting != nil && obj.Spec.TrafficRouting.HeaderRouting != nil &&
 		obj.Spec.TrafficRouting.HeaderRouting.MatchType == "" {
 		obj.Spec.TrafficRouting.HeaderRouting.MatchType = rolloutv1alpha1.HeaderMatchExact
+	}
+	if obj.Spec.RevisionHistoryLimit == nil {
+		limit := defaultRevisionHistoryLimit
+		obj.Spec.RevisionHistoryLimit = &limit
+	}
+	if obj.Spec.Notifications != nil {
+		for i := range obj.Spec.Notifications.Webhooks {
+			if obj.Spec.Notifications.Webhooks[i].TimeoutSeconds == nil {
+				timeout := defaultWebhookTimeoutSeconds
+				obj.Spec.Notifications.Webhooks[i].TimeoutSeconds = &timeout
+			}
+		}
 	}
 	for i := 0; i < len(obj.Spec.Steps)-1; i++ {
 		if obj.Spec.Steps[i].Pause == nil && !obj.Spec.Steps[i].ManualGate {
@@ -141,6 +161,14 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 		}
 	}
 
+	if limit := obj.Spec.RevisionHistoryLimit; limit != nil && (*limit < minRevisionHistoryLimit || *limit > maxRevisionHistoryLimit) {
+		allErrs = append(allErrs, field.Invalid(specPath.Child("revisionHistoryLimit"), *limit,
+			fmt.Sprintf("revisionHistoryLimit must be between %d and %d", minRevisionHistoryLimit, maxRevisionHistoryLimit)))
+	}
+	if obj.Spec.Notifications != nil {
+		allErrs = append(allErrs, validateNotifications(obj.Spec.Notifications, specPath.Child("notifications"))...)
+	}
+
 	if obj.Spec.Analysis != nil {
 		if obj.Spec.Analysis.FailureLimit < 0 {
 			allErrs = append(allErrs, field.Invalid(specPath.Child("analysis", "failureLimit"),
@@ -201,6 +229,62 @@ func validateHeaderRouting(tr *rolloutv1alpha1.TrafficRoutingSpec, trPath *field
 			[]string{string(rolloutv1alpha1.HeaderMatchExact), string(rolloutv1alpha1.HeaderMatchRegularExpression)}))
 	}
 
+	return errs
+}
+
+func validateNotifications(n *rolloutv1alpha1.NotificationsSpec, nPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	seen := map[string]int{}
+	for i, wh := range n.Webhooks {
+		whPath := nPath.Child("webhooks").Index(i)
+		name := strings.TrimSpace(wh.Name)
+		if name == "" {
+			errs = append(errs, field.Required(whPath.Child("name"), "webhook name must not be empty"))
+		} else if prev, dup := seen[name]; dup {
+			errs = append(errs, field.Duplicate(whPath.Child("name"),
+				fmt.Sprintf("webhook name %q is already used by notifications.webhooks[%d]", name, prev)))
+		} else {
+			seen[name] = i
+		}
+
+		if strings.TrimSpace(wh.URL) == "" {
+			errs = append(errs, field.Required(whPath.Child("url"), "webhook url must not be empty"))
+		} else if u, err := url.Parse(wh.URL); err != nil {
+			errs = append(errs, field.Invalid(whPath.Child("url"), wh.URL, fmt.Sprintf("invalid URL: %v", err)))
+		} else if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			errs = append(errs, field.Invalid(whPath.Child("url"), wh.URL, "url must be a valid http:// or https:// URL with a non-empty host"))
+		}
+
+		if ref := wh.SecretRef; ref != nil {
+			if strings.TrimSpace(ref.Name) == "" {
+				errs = append(errs, field.Required(whPath.Child("secretRef", "name"), "secretRef.name must not be empty"))
+			}
+			if strings.TrimSpace(ref.Key) == "" {
+				errs = append(errs, field.Required(whPath.Child("secretRef", "key"), "secretRef.key must not be empty"))
+			}
+		}
+
+		for j, ev := range wh.Events {
+			switch ev {
+			case rolloutv1alpha1.EventRolloutStarted, rolloutv1alpha1.EventStepPromoted, rolloutv1alpha1.EventManualGateWaiting,
+				rolloutv1alpha1.EventRolloutCompleted, rolloutv1alpha1.EventRolloutRolledBack, rolloutv1alpha1.EventRolloutAborted:
+			default:
+				errs = append(errs, field.NotSupported(whPath.Child("events").Index(j), ev, []string{
+					string(rolloutv1alpha1.EventRolloutStarted),
+					string(rolloutv1alpha1.EventStepPromoted),
+					string(rolloutv1alpha1.EventManualGateWaiting),
+					string(rolloutv1alpha1.EventRolloutCompleted),
+					string(rolloutv1alpha1.EventRolloutRolledBack),
+					string(rolloutv1alpha1.EventRolloutAborted),
+				}))
+			}
+		}
+
+		if t := wh.TimeoutSeconds; t != nil && (*t < minWebhookTimeoutSeconds || *t > maxWebhookTimeoutSeconds) {
+			errs = append(errs, field.Invalid(whPath.Child("timeoutSeconds"), *t,
+				fmt.Sprintf("timeoutSeconds must be between %d and %d", minWebhookTimeoutSeconds, maxWebhookTimeoutSeconds)))
+		}
+	}
 	return errs
 }
 

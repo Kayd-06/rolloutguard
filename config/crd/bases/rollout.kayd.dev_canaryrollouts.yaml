@@ -102,10 +102,88 @@ spec:
                   out progressively.
                 minLength: 1
                 type: string
+              notifications:
+                description: Notifications optionally configures HTTP webhook alerts
+                  for rollout lifecycle events.
+                properties:
+                  webhooks:
+                    description: Webhooks lists HTTP webhook endpoints notified on
+                      rollout lifecycle events.
+                    items:
+                      description: WebhookNotificationSpec configures a single HTTP
+                        webhook endpoint receiving rollout lifecycle events.
+                      properties:
+                        events:
+                          description: Events lists the lifecycle events this webhook
+                            subscribes to. When empty, all events are delivered.
+                          items:
+                            description: NotificationEvent is a rollout lifecycle
+                              event that can be delivered to a notification webhook.
+                            enum:
+                            - RolloutStarted
+                            - StepPromoted
+                            - ManualGateWaiting
+                            - RolloutCompleted
+                            - RolloutRolledBack
+                            - RolloutAborted
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        name:
+                          description: Name uniquely identifies this webhook within
+                            the CanaryRollout.
+                          minLength: 1
+                          type: string
+                        secretRef:
+                          description: SecretRef optionally references the HMAC-SHA256
+                            signing key. When omitted, deliveries are unsigned.
+                          properties:
+                            key:
+                              description: Key within the Secret data containing the
+                                HMAC-SHA256 signing key.
+                              minLength: 1
+                              type: string
+                            name:
+                              description: Name of the Secret containing the signing
+                                key.
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                        timeoutSeconds:
+                          default: 5
+                          description: TimeoutSeconds is the per-attempt HTTP timeout
+                            for this webhook (1-30). Defaults to 5.
+                          format: int32
+                          maximum: 30
+                          minimum: 1
+                          type: integer
+                        url:
+                          description: URL is the http:// or https:// endpoint that
+                            receives HTTP POST deliveries.
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      - url
+                      type: object
+                    type: array
+                type: object
               paused:
                 description: Paused halts progression of an active rollout while keeping
                   the current weight intact.
                 type: boolean
+              revisionHistoryLimit:
+                default: 10
+                description: |-
+                  RevisionHistoryLimit is the maximum number of terminal rollout cycles retained in status.history (1-50).
+                  Defaults to 10. The most recent entries are kept.
+                format: int32
+                maximum: 50
+                minimum: 1
+                type: integer
               steps:
                 description: Steps defines the ordered traffic weights and soak durations
                   for the rollout.
@@ -299,6 +377,65 @@ spec:
                   checks in the current rollout cycle.
                 format: int32
                 type: integer
+              history:
+                description: |-
+                  History records the most recent terminal rollout cycles (Completed, RolledBack, or Aborted),
+                  oldest first, bounded by spec.revisionHistoryLimit.
+                items:
+                  description: RolloutHistoryEntry records one terminal rollout cycle
+                    in status.history.
+                  properties:
+                    finalStepIndex:
+                      description: FinalStepIndex is the zero-based step index at
+                        which the rollout cycle finished.
+                      format: int32
+                      type: integer
+                    finishedAt:
+                      description: FinishedAt is the time the rollout cycle reached
+                        its terminal outcome.
+                      format: date-time
+                      type: string
+                    image:
+                      description: Image is the canary (target) image of this rollout
+                        cycle.
+                      type: string
+                    message:
+                      description: Message is a human-readable description of the
+                        outcome.
+                      type: string
+                    outcome:
+                      description: Outcome is the terminal outcome of the rollout
+                        cycle.
+                      enum:
+                      - Completed
+                      - RolledBack
+                      - Aborted
+                      type: string
+                    previousImage:
+                      description: PreviousImage is the stable image that was running
+                        before this rollout cycle.
+                      type: string
+                    reason:
+                      description: Reason is a short machine-readable reason for the
+                        outcome.
+                      type: string
+                    revision:
+                      description: Revision is the monotonically increasing revision
+                        number of this rollout cycle (starting at 1).
+                      format: int64
+                      type: integer
+                    startedAt:
+                      description: StartedAt is the time the rollout cycle started.
+                      format: date-time
+                      type: string
+                  required:
+                  - finalStepIndex
+                  - finishedAt
+                  - image
+                  - outcome
+                  - revision
+                  type: object
+                type: array
               inconclusiveChecks:
                 description: InconclusiveChecks is the cumulative count of inconclusive
                   SLO analysis checks in the current rollout cycle.

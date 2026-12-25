@@ -150,6 +150,67 @@ kubectl rolloutguard promote sample-api-dark-launch      # advances past the gat
 
 On promotion (`Succeeded`), rollback (`Degraded`), or deletion, RolloutGuard automatically removes the managed header rule, restores `100/0` weights, and scales the canary Deployment to `0`.
 
+#### Signed Webhook Alerts & Rollout Revision History
+
+`spec.notifications.webhooks` sends rollout lifecycle events as HTTP POST requests with a JSON body:
+
+```yaml
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: CanaryRollout
+metadata:
+  name: sample-api-rollout
+spec:
+  targetRef:
+    name: sample-api
+  canaryImage: ghcr.io/org/sample-api:v2.0.0
+  revisionHistoryLimit: 10        # keep the last 1-50 terminal rollout cycles in status.history (default 10)
+  notifications:
+    webhooks:
+      - name: chatops
+        url: https://hooks.example.com/rolloutguard
+        secretRef:                # optional; when omitted, deliveries are unsigned
+          name: rolloutguard-webhook
+          key: signing-key        # key in Secret rolloutguard-webhook (same namespace)
+        events:                   # optional; empty means all lifecycle events
+          - RolloutCompleted
+          - RolloutRolledBack
+          - RolloutAborted
+        timeoutSeconds: 5         # per-attempt timeout, 1-30 (default 5)
+  steps:
+    - setWeight: 25
+      pause: 1m
+    - setWeight: 100
+```
+
+Events are `RolloutStarted`, `StepPromoted`, `ManualGateWaiting`, `RolloutCompleted`, `RolloutRolledBack`, and `RolloutAborted`. Each is sent once per actual state transition, never on steady-state re-reconciles. The payload contains `event`, `timestamp`, `namespace`, `rollout`, `phase`, `stepIndex`, `currentWeight`, `stableImage`, `canaryImage`, `reason`, and `message`.
+
+Every delivery sets `Content-Type: application/json`, `User-Agent: rolloutguard`, `X-RolloutGuard-Event: <event>`, and a unique `X-RolloutGuard-Delivery` id (stable across retries). When `secretRef` is set, the controller reads the signing key from that Secret in the rollout's namespace and adds `X-RolloutGuard-Signature-256: sha256=<lowercase hex HMAC-SHA256>` computed over the exact raw request body. If the Secret or key cannot be read, the delivery is dropped rather than sent unsigned.
+
+Deliveries run asynchronously on a bounded worker pool with a bounded queue, so a slow or unreachable endpoint never blocks reconciliation. Each delivery is attempted up to 3 times on 5xx responses or transport errors (including timeouts), with no retry on 4xx. Outcomes are counted in `rolloutguard_webhook_deliveries_total{event,result}` (`result` is `success` or `error`).
+
+Verify a signature on the receiver by computing the HMAC over the raw body and comparing in constant time:
+
+```python
+import hashlib, hmac
+
+def verify(secret: bytes, raw_body: bytes, signature_header: str) -> bool:
+    expected = "sha256=" + hmac.new(secret, raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature_header)
+```
+
+When a rollout cycle reaches a terminal outcome, RolloutGuard appends an entry to `status.history` with `revision` (1, 2, ...), `image` (the canary image), `previousImage` (the stable image), `outcome` (`Completed`, `RolledBack`, or `Aborted`), `startedAt`, `finishedAt`, `finalStepIndex`, `reason`, and `message`. Re-reconciling a finished rollout never adds duplicates, and history is trimmed to `spec.revisionHistoryLimit`, keeping the newest entries. View it with:
+
+```bash
+kubectl rolloutguard history sample-api-rollout
+kubectl rolloutguard history sample-api-rollout -n production -o json   # or -o yaml
+```
+
+```text
+REVISION   OUTCOME      IMAGE TRANSITION                            DURATION   FINISHED               REASON
+1          Completed    ghcr.io/org/sample-api:v1 -> ...:v2         2m5s       2026-12-20T10:02:05Z   RolloutSucceeded
+2          RolledBack   ghcr.io/org/sample-api:v2 -> ...:v3-bad     41s        2026-12-21T09:14:41Z   AnalysisFailed
+```
+
 ### 3. Control Rollouts with `kubectl rolloutguard`
 
 ```bash
@@ -163,6 +224,7 @@ kubectl rolloutguard resume sample-api-rollout
 kubectl rolloutguard promote sample-api-rollout          # advance one step
 kubectl rolloutguard promote sample-api-rollout --full   # promote immediately to 100%
 kubectl rolloutguard abort sample-api-rollout
+kubectl rolloutguard history sample-api-rollout          # terminal rollout cycles (revision history)
 kubectl rolloutguard version
 
 # Live terminal dashboard (Ctrl+C to exit)
