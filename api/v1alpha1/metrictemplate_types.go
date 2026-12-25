@@ -21,13 +21,15 @@ import (
 )
 
 // MetricProvider defines the backend used to evaluate a MetricTemplate.
-// +kubebuilder:validation:Enum=prometheus;http
+// +kubebuilder:validation:Enum=prometheus;http;job
 type MetricProvider string
 
 // Supported metric evaluation providers for MetricTemplate.Spec.Provider.
 const (
 	MetricProviderPrometheus MetricProvider = "prometheus"
 	MetricProviderHTTP       MetricProvider = "http"
+	// MetricProviderJob runs a Kubernetes Job (for example a smoke or load test) and gates on its exit status.
+	MetricProviderJob MetricProvider = "job"
 )
 
 // PrometheusProviderSpec configures a PromQL query against a Prometheus server.
@@ -96,7 +98,7 @@ type SuccessConditionSpec struct {
 
 // MetricTemplateSpec defines a reusable SLO metric check template.
 type MetricTemplateSpec struct {
-	// Provider selects the metric evaluation backend ("prometheus" or "http").
+	// Provider selects the metric evaluation backend ("prometheus", "http", or "job").
 	Provider MetricProvider `json:"provider"`
 
 	// Prometheus configures the Prometheus provider when Provider is "prometheus".
@@ -106,6 +108,11 @@ type MetricTemplateSpec struct {
 	// HTTP configures the HTTP probe provider when Provider is "http".
 	// +optional
 	HTTP *HTTPProviderSpec `json:"http,omitempty"`
+
+	// Job configures the Kubernetes Job analysis provider when Provider is "job".
+	// The check stays pending while the Job runs, passes when the Job succeeds, and fails when the Job fails.
+	// +optional
+	Job *JobMetricSpec `json:"job,omitempty"`
 
 	// SuccessCondition defines numeric thresholds for evaluating metric values.
 	// +optional
@@ -143,4 +150,65 @@ type MetricTemplateList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []MetricTemplate `json:"items"`
+}
+
+// JobEnvVar is an environment variable passed to a Job analysis container.
+type JobEnvVar struct {
+	// Name of the environment variable.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Value of the environment variable. Supports Go template variables
+	// {{.Namespace}}, {{.Rollout}}, {{.CanaryService}}, {{.StableService}}, {{.CanaryImage}}, and {{.StepIndex}}.
+	// +optional
+	Value string `json:"value,omitempty"`
+}
+
+// JobMetricSpec configures a Kubernetes Job executed as an analysis check (smoke tests, k6 load checks,
+// integration tests). The Job runs once per rollout cycle and step; the check stays pending while the
+// Job is running, passes when the Job succeeds, and fails when the Job fails.
+type JobMetricSpec struct {
+	// Image is the container image run by the analysis Job.
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image"`
+
+	// Command optionally overrides the container entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// Args optionally overrides the container arguments. Supports Go template variables
+	// {{.Namespace}}, {{.Rollout}}, {{.CanaryService}}, {{.StableService}}, {{.CanaryImage}}, and {{.StepIndex}}.
+	// +optional
+	Args []string `json:"args,omitempty"`
+
+	// Env lists environment variables passed to the container. Values support the same Go template variables as Args.
+	// +optional
+	Env []JobEnvVar `json:"env,omitempty"`
+
+	// ServiceAccountName optionally sets the ServiceAccount used by the analysis Job pods.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// BackoffLimit is the number of retries before the Job is marked failed (0-6). Defaults to 0 so a
+	// failed smoke test fails fast.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=6
+	// +kubebuilder:default=0
+	// +optional
+	BackoffLimit *int32 `json:"backoffLimit,omitempty"`
+
+	// ActiveDeadlineSeconds bounds the Job runtime in seconds (10-3600). Defaults to 120.
+	// +kubebuilder:validation:Minimum=10
+	// +kubebuilder:validation:Maximum=3600
+	// +kubebuilder:default=120
+	// +optional
+	ActiveDeadlineSeconds *int64 `json:"activeDeadlineSeconds,omitempty"`
+
+	// TTLSecondsAfterFinished is how long finished analysis Jobs are retained before automatic cleanup (0-86400).
+	// Defaults to 300.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=86400
+	// +kubebuilder:default=300
+	// +optional
+	TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
 }

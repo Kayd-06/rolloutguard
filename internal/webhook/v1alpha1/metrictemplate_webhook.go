@@ -35,12 +35,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	"github.com/Kayd-06/rolloutguard/internal/analysis"
 )
 
 const (
 	defaultMetricFailureLimit = int32(3)
 	defaultMetricInterval     = 30 * time.Second
 	defaultHTTPProbeTimeout   = 5 * time.Second
+
+	defaultJobBackoffLimit            = int32(0)
+	maxJobBackoffLimit                = int32(6)
+	defaultJobActiveDeadlineSeconds   = int64(120)
+	minJobActiveDeadlineSeconds       = int64(10)
+	maxJobActiveDeadlineSeconds       = int64(3600)
+	defaultJobTTLSecondsAfterFinished = int32(300)
+	maxJobTTLSecondsAfterFinished     = int32(86400)
 )
 
 var templatePlaceholderRe = regexp.MustCompile(`\{\{[^}]+\}\}`)
@@ -67,6 +76,21 @@ func (d *MetricTemplateCustomDefaulter) Default(_ context.Context, obj *rolloutv
 	}
 	if obj.Spec.Interval == nil {
 		obj.Spec.Interval = &metav1.Duration{Duration: defaultMetricInterval}
+	}
+	if obj.Spec.Provider == rolloutv1alpha1.MetricProviderJob && obj.Spec.Job != nil {
+		job := obj.Spec.Job
+		if job.BackoffLimit == nil {
+			v := defaultJobBackoffLimit
+			job.BackoffLimit = &v
+		}
+		if job.ActiveDeadlineSeconds == nil {
+			v := defaultJobActiveDeadlineSeconds
+			job.ActiveDeadlineSeconds = &v
+		}
+		if job.TTLSecondsAfterFinished == nil {
+			v := defaultJobTTLSecondsAfterFinished
+			job.TTLSecondsAfterFinished = &v
+		}
 	}
 	if obj.Spec.Provider == rolloutv1alpha1.MetricProviderHTTP && obj.Spec.HTTP != nil {
 		if obj.Spec.HTTP.Method == "" {
@@ -134,9 +158,28 @@ func (v *MetricTemplateCustomValidator) validate(obj *rolloutv1alpha1.MetricTemp
 					"expectedStatus must be a valid HTTP status code (100-599)"))
 			}
 		}
+	case rolloutv1alpha1.MetricProviderJob:
+		allErrs = append(allErrs, validateJobMetric(obj.Spec.Job, specPath.Child("job"))...)
+		if obj.Spec.Prometheus != nil {
+			allErrs = append(allErrs, field.Forbidden(specPath.Child("prometheus"),
+				"prometheus configuration is not allowed when provider is job"))
+		}
+		if obj.Spec.HTTP != nil {
+			allErrs = append(allErrs, field.Forbidden(specPath.Child("http"),
+				"http configuration is not allowed when provider is job"))
+		}
 	default:
 		allErrs = append(allErrs, field.NotSupported(specPath.Child("provider"), obj.Spec.Provider,
-			[]string{string(rolloutv1alpha1.MetricProviderPrometheus), string(rolloutv1alpha1.MetricProviderHTTP)}))
+			[]string{
+				string(rolloutv1alpha1.MetricProviderPrometheus),
+				string(rolloutv1alpha1.MetricProviderHTTP),
+				string(rolloutv1alpha1.MetricProviderJob),
+			}))
+	}
+
+	if obj.Spec.Provider != rolloutv1alpha1.MetricProviderJob && obj.Spec.Job != nil {
+		allErrs = append(allErrs, field.Forbidden(specPath.Child("job"),
+			fmt.Sprintf("job configuration is only allowed when provider is job (got %q)", obj.Spec.Provider)))
 	}
 
 	hasBaseline := obj.Spec.Provider == rolloutv1alpha1.MetricProviderPrometheus &&
@@ -210,6 +253,59 @@ func (v *MetricTemplateCustomValidator) validate(obj *rolloutv1alpha1.MetricTemp
 		obj.Name,
 		allErrs,
 	)
+}
+
+func validateJobMetric(job *rolloutv1alpha1.JobMetricSpec, jobPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if job == nil {
+		return append(errs, field.Required(jobPath, "job configuration is required when provider is job"))
+	}
+	if strings.TrimSpace(job.Image) == "" {
+		errs = append(errs, field.Required(jobPath.Child("image"), "job.image must not be empty"))
+	}
+	for i, arg := range job.Args {
+		if err := validateGoTemplate(arg); err != nil {
+			errs = append(errs, field.Invalid(jobPath.Child("args").Index(i), arg, fmt.Sprintf("invalid Go template: %v", err)))
+		}
+	}
+	seen := map[string]int{}
+	for i, e := range job.Env {
+		ePath := jobPath.Child("env").Index(i)
+		name := strings.TrimSpace(e.Name)
+		if name == "" {
+			errs = append(errs, field.Required(ePath.Child("name"), "env name must not be empty"))
+		} else if prev, dup := seen[name]; dup {
+			errs = append(errs, field.Duplicate(ePath.Child("name"),
+				fmt.Sprintf("env name %q is already used by job.env[%d]", name, prev)))
+		} else {
+			seen[name] = i
+		}
+		if err := validateGoTemplate(e.Value); err != nil {
+			errs = append(errs, field.Invalid(ePath.Child("value"), e.Value, fmt.Sprintf("invalid Go template: %v", err)))
+		}
+	}
+	if v := job.BackoffLimit; v != nil && (*v < 0 || *v > maxJobBackoffLimit) {
+		errs = append(errs, field.Invalid(jobPath.Child("backoffLimit"), *v,
+			fmt.Sprintf("backoffLimit must be between 0 and %d", maxJobBackoffLimit)))
+	}
+	if v := job.ActiveDeadlineSeconds; v != nil && (*v < minJobActiveDeadlineSeconds || *v > maxJobActiveDeadlineSeconds) {
+		errs = append(errs, field.Invalid(jobPath.Child("activeDeadlineSeconds"), *v,
+			fmt.Sprintf("activeDeadlineSeconds must be between %d and %d", minJobActiveDeadlineSeconds, maxJobActiveDeadlineSeconds)))
+	}
+	if v := job.TTLSecondsAfterFinished; v != nil && (*v < 0 || *v > maxJobTTLSecondsAfterFinished) {
+		errs = append(errs, field.Invalid(jobPath.Child("ttlSecondsAfterFinished"), *v,
+			fmt.Sprintf("ttlSecondsAfterFinished must be between 0 and %d", maxJobTTLSecondsAfterFinished)))
+	}
+	return errs
+}
+
+// validateGoTemplate checks template syntax and that every referenced field exists on analysis.TemplateVars.
+func validateGoTemplate(raw string) error {
+	if !strings.Contains(raw, "{{") {
+		return nil
+	}
+	_, err := analysis.RenderTemplate(raw, analysis.TemplateVars{})
+	return err
 }
 
 func validateHTTPURL(raw string, allowTemplates bool) error {

@@ -150,6 +150,63 @@ kubectl rolloutguard promote sample-api-dark-launch      # advances past the gat
 
 On promotion (`Succeeded`), rollback (`Degraded`), or deletion, RolloutGuard automatically removes the managed header rule, restores `100/0` weights, and scales the canary Deployment to `0`.
 
+#### Gateway API Traffic Mirroring & Kubernetes Job Analysis
+
+`spec.trafficRouting.mirror` uses the Gateway API `RequestMirror` filter (supported by `sigs.k8s.io/gateway-api` v1.7.1, including `percent`) to shadow a copy of live requests to the canary Service without changing the weighted split. At a `0%` step this is a dark launch: the canary sees real production traffic, but no user receives a canary response.
+
+`provider: job` on a `MetricTemplate` runs a Kubernetes `Job` (smoke test, k6 load check, integration test) once per rollout cycle and step. The check stays pending while the Job runs (pending never counts toward `failureLimit` or `inconclusiveLimit`), passes when the Job succeeds, and fails, triggering the normal failure and rollback handling, when the Job fails.
+
+```yaml
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: MetricTemplate
+metadata:
+  name: smoke-test
+spec:
+  provider: job
+  job:
+    image: curlimages/curl:8.10.1
+    command: ["sh", "-c"]
+    args:
+      - curl -sf "http://{{.CanaryService}}.{{.Namespace}}.svc/healthz"
+    env:
+      - name: ROLLOUT
+        value: "{{.Rollout}}"
+      - name: CANARY_IMAGE
+        value: "{{.CanaryImage}}"
+    backoffLimit: 0               # default 0: fail fast (0-6)
+    activeDeadlineSeconds: 120    # default 120 (10-3600)
+    ttlSecondsAfterFinished: 300  # default 300 (0-86400)
+---
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: CanaryRollout
+metadata:
+  name: sample-api-mirror
+spec:
+  targetRef:
+    name: sample-api
+  canaryImage: ghcr.io/org/sample-api:v2.0.0
+  trafficRouting:
+    httpRouteRef:
+      name: sample-api-route
+    mirror:
+      enabled: true
+      percent: 25                # optional, 1-100; defaults to 100
+  analysis:
+    templates:
+      - name: smoke-test
+    failureLimit: 1
+  steps:
+    - setWeight: 0               # 0% public traffic; mirrored requests still reach the canary
+      manualGate: true
+    - setWeight: 25
+      pause: 1m
+    - setWeight: 100
+```
+
+While the canary weight is below `100`, RolloutGuard idempotently adds the mirror filter to every primary `HTTPRoute` rule (skipping the managed `rolloutguard-canary-header` rule) and keeps at least 1 canary replica running at `0%`. User-defined filters and rules are preserved. The managed mirror filter is removed when the weight reaches `100`, and on promotion, rollback, or deletion. `kubectl rolloutguard watch` and `status --dashboard` show a `Mirror:` line while mirroring is enabled.
+
+Job `args` and `env` values support the Go template variables `{{.Namespace}}`, `{{.Rollout}}`, `{{.CanaryService}}`, `{{.StableService}}`, `{{.CanaryImage}}`, and `{{.StepIndex}}`. Analysis Jobs are named deterministically, owned by the `CanaryRollout` (so they are garbage-collected with it), and labeled `rollout.kayd.dev/rollout`, `rollout.kayd.dev/template`, and `rollout.kayd.dev/step`.
+
 #### Signed Webhook Alerts & Rollout Revision History
 
 `spec.notifications.webhooks` sends rollout lifecycle events as HTTP POST requests with a JSON body:

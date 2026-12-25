@@ -123,11 +123,33 @@ type TrafficRoutingSpec struct {
 	// +optional
 	CanaryServiceName string `json:"canaryServiceName,omitempty"`
 
+	// Mirror optionally configures Gateway API traffic mirroring (RequestMirror), copying a
+	// percentage of live requests to the canary Service without changing the weighted split.
+	// Combined with a 0% step this enables dark launches that exercise the canary with real
+	// production traffic before any user receives a canary response. Requires HTTPRouteRef.
+	// +optional
+	Mirror *TrafficMirrorSpec `json:"mirror,omitempty"`
+
 	// HeaderRouting optionally routes requests matching an HTTP header directly to the canary
 	// Service (100% weight), enabling QA testing and dark launches at 0% public traffic weight.
 	// Requires HTTPRouteRef to be set.
 	// +optional
 	HeaderRouting *HeaderRoutingSpec `json:"headerRouting,omitempty"`
+}
+
+// TrafficMirrorSpec configures Gateway API RequestMirror filters that shadow live traffic to the canary Service.
+type TrafficMirrorSpec struct {
+	// Enabled turns traffic mirroring on. When false, any RolloutGuard-managed RequestMirror filter is removed.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Percent is the percentage of requests (1-100) mirrored to the canary Service.
+	// When omitted, 100% of requests are mirrored.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +kubebuilder:default=100
+	// +optional
+	Percent *int32 `json:"percent,omitempty"`
 }
 
 // MetricTemplateRef references a MetricTemplate used as an SLO gate during analysis.

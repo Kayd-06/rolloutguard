@@ -34,6 +34,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Kayd-06/rolloutguard/internal/traffic"
+
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 )
 
@@ -339,6 +341,14 @@ func renderDashboard(cr *rolloutv1alpha1.CanaryRollout, events []dashboardEvent,
 			matchType = rolloutv1alpha1.HeaderMatchExact
 		}
 		fmt.Fprintf(&b, "Header Route:   %s=%s (%s)\n", hr.HeaderName, hr.HeaderValue, matchType)
+	}
+	if cr.Spec.TrafficRouting != nil && cr.Spec.TrafficRouting.Mirror != nil && cr.Spec.TrafficRouting.Mirror.Enabled {
+		percent := int32(100)
+		if p := cr.Spec.TrafficRouting.Mirror.Percent; p != nil {
+			percent = *p
+		}
+		_, canarySvc := traffic.ResolveServiceNames(cr)
+		fmt.Fprintf(&b, "Mirror:         %d%% of requests -> Service/%s\n", percent, canarySvc)
 	}
 	if cr.Status.WaitingForApproval {
 		fmt.Fprintf(&b, "Manual Gate:    %s\n", s.paint(ansiYellow, fmt.Sprintf("Waiting for approval (run: kubectl rolloutguard promote %s)", cr.Name)))

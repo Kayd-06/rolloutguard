@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -105,6 +106,7 @@ type CanaryRolloutReconciler struct {
 // +kubebuilder:rbac:groups=rollout.kayd.dev,resources=canaryrollouts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=rollout.kayd.dev,resources=metrictemplates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -535,6 +537,18 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 	}
 
 	rollout.Status.LastAnalysisMessage = result.Message
+
+	// Asynchronous checks (Kubernetes Job analysis) still running: stay on this step and poll again
+	// after analysisInterval without counting a failure or an inconclusive check.
+	if result.Pending {
+		rollout.Status.ObservedGeneration = rollout.Generation
+		setCondition(rollout, ConditionProgressing, metav1.ConditionTrue, "AnalysisPending",
+			fmt.Sprintf("Analysis pending at step %d: %s", rollout.Status.CurrentStepIndex, result.Message))
+		if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+			return res, uerr
+		}
+		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+	}
 
 	if result.Inconclusive && InconclusiveLimitFor(rollout) > 0 {
 		rollout.Status.InconclusiveChecks++
@@ -1022,6 +1036,7 @@ func (r *CanaryRolloutReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&rolloutv1alpha1.CanaryRollout{}).
 		Owns(&appsv1.Deployment{}).
+		Owns(&batchv1.Job{}).
 		Named("canaryrollout")
 	if r.MaxConcurrentReconciles > 0 {
 		builder = builder.WithOptions(controller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles})
