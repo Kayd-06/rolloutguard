@@ -113,6 +113,12 @@ spec:
                   description: CanaryStep defines a single traffic-shifting stage
                     in a canary rollout.
                   properties:
+                    manualGate:
+                      description: |-
+                        ManualGate holds the rollout indefinitely at this step once any configured soak pause
+                        and SLO analysis pass, waiting for explicit operator promotion via
+                        `kubectl rolloutguard promote <name>` (or annotation `rollout.kayd.dev/promote: step|full`).
+                      type: boolean
                     pause:
                       description: |-
                         Pause specifies how long to soak at this weight while running SLO checks before advancing.
@@ -156,6 +162,34 @@ spec:
                       CanaryServiceName is the backend Service name for canary traffic in the HTTPRoute.
                       Defaults to "<rollout-name>-canary" when omitted.
                     type: string
+                  headerRouting:
+                    description: |-
+                      HeaderRouting optionally routes requests matching an HTTP header directly to the canary
+                      Service (100% weight), enabling QA testing and dark launches at 0% public traffic weight.
+                      Requires HTTPRouteRef to be set.
+                    properties:
+                      headerName:
+                        description: HeaderName is the HTTP header name to match (for
+                          example, "X-Canary").
+                        minLength: 1
+                        type: string
+                      headerValue:
+                        description: HeaderValue is the expected header value (or
+                          regex pattern when MatchType is RegularExpression).
+                        minLength: 1
+                        type: string
+                      matchType:
+                        default: Exact
+                        description: 'MatchType specifies how HeaderValue is matched:
+                          Exact (default) or RegularExpression.'
+                        enum:
+                        - Exact
+                        - RegularExpression
+                        type: string
+                    required:
+                    - headerName
+                    - headerValue
+                    type: object
                   httpRouteRef:
                     description: HTTPRouteRef optionally references a Gateway API
                       HTTPRoute for weighted traffic routing.
@@ -299,6 +333,11 @@ spec:
                   weight was applied.
                 format: date-time
                 type: string
+              waitingForApproval:
+                description: |-
+                  WaitingForApproval is true when the rollout is held at a step's manual approval gate
+                  awaiting `kubectl rolloutguard promote`.
+                type: boolean
             type: object
         type: object
     served: true

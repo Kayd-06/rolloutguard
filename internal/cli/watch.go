@@ -323,12 +323,26 @@ func renderDashboard(cr *rolloutv1alpha1.CanaryRollout, events []dashboardEvent,
 	if cr.Spec.Paused {
 		flags += " " + s.paint(ansiYellow, "[PAUSED]")
 	}
+	if cr.Status.WaitingForApproval {
+		flags += " " + s.paint(ansiYellow, "[WAITING FOR APPROVAL]")
+	}
 	if cr.Spec.Abort {
 		flags += " " + s.paint(ansiRed, "[ABORT]")
 	}
 	bar := renderWeightBar(cr.Status.CurrentWeight, dashboardBarWidth, s.plain)
 	fmt.Fprintf(&b, "Canary Weight   %s %d%% (step %d/%d)%s\n",
 		s.paint(ansiCyan, bar), cr.Status.CurrentWeight, cr.Status.CurrentStepIndex, len(cr.Spec.Steps), flags)
+	if cr.Spec.TrafficRouting != nil && cr.Spec.TrafficRouting.HeaderRouting != nil {
+		hr := cr.Spec.TrafficRouting.HeaderRouting
+		matchType := hr.MatchType
+		if matchType == "" {
+			matchType = rolloutv1alpha1.HeaderMatchExact
+		}
+		fmt.Fprintf(&b, "Header Route:   %s=%s (%s)\n", hr.HeaderName, hr.HeaderValue, matchType)
+	}
+	if cr.Status.WaitingForApproval {
+		fmt.Fprintf(&b, "Manual Gate:    %s\n", s.paint(ansiYellow, fmt.Sprintf("Waiting for approval (run: kubectl rolloutguard promote %s)", cr.Name)))
+	}
 
 	failureLimit, inconclusiveLimit := analysisLimits(cr)
 	failed := fmt.Sprintf("%d/%s", cr.Status.FailedChecks, failureLimit)

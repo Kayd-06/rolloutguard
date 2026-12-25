@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Gateway API Header-Based Canary Routing & Manual Approval Gates (#9):**
+  - Added optional `spec.trafficRouting.headerRouting` (`headerName`, `headerValue`, `matchType: Exact|RegularExpression`) to `CanaryRollout`. `GatewayAPIRouter` idempotently prepends a managed `rolloutguard-canary-header` `HTTPRouteRule` routing 100% of header-matched requests to the canary Service (preserving base path matches and user-defined rules), keeps at least 1 canary replica running during `0%` dark-launch steps, and cleanly removes the managed rule on promotion, rollback, or finalizer cleanup.
+  - Added optional `spec.steps[].manualGate` and `status.waitingForApproval` (plus `ManualGate` condition and `ManualGateWaiting` Event) so steps hold indefinitely once any soak pause and SLO checks pass until unlocked via `kubectl rolloutguard promote <name>` (`step` or `full`), while continuing to evaluate SLOs and honoring `abort` immediately.
+  - Updated `CanaryRollout` defaulting/validating webhooks (default `matchType: Exact`, skip default soak pause on `manualGate` steps, validate `httpRouteRef`, header name/value, regex syntax, and allow `0%` single-step dark-launch gates) and synced CRDs to `deploy/helm/rolloutguard/crds/`.
+  - Surfaced `WAITING FOR APPROVAL` and `Header Route` status in `kubectl-rolloutguard status` and `watch` (leaving output unchanged when unused).
 - **Release Engineering, Krew Manifest & Live CLI Dashboard (#8):**
   - Switched the `Dockerfile` to native Go cross-compilation (`FROM --platform=$BUILDPLATFORM` with `TARGETOS`/`TARGETARCH`) and removed QEMU from the GHCR image workflow.
   - Added Buildx SBOM and max-mode provenance attestations to published multi-arch images, plus keyless Cosign signing of the pushed image digest, and a multi-arch (no push) Docker build in PR CI.
