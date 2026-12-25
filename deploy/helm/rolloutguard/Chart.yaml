@@ -1,0 +1,18 @@
+apiVersion: v2
+name: rolloutguard
+description: Progressive canary delivery and automated SLO rollback Kubernetes operator
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/Kayd-06/rolloutguard
+sources:
+  - https://github.com/Kayd-06/rolloutguard
+maintainers:
+  - name: Kunal Dadlani
+keywords:
+  - kubernetes
+  - operator
+  - canary
+  - gateway-api
+  - prometheus
+  - progressive-delivery

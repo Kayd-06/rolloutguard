@@ -27,12 +27,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	"github.com/Kayd-06/rolloutguard/internal/analysis"
 	"github.com/Kayd-06/rolloutguard/internal/controller"
 	"github.com/Kayd-06/rolloutguard/internal/traffic"
+	webhookv1alpha1 "github.com/Kayd-06/rolloutguard/internal/webhook/v1alpha1"
 )
 
 var (
@@ -51,12 +53,19 @@ func main() {
 	var probeAddr string
 	var enableLeaderElection bool
 	var secureMetrics bool
+	var enableWebhooks bool
+	var webhookPort int
+	var webhookCertDir string
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metrics endpoint binds to. Use 0 to disable.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. Ensuring only one active controller manager.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", false, "If set, the metrics endpoint is served securely via HTTPS.")
+	flag.BoolVar(&enableWebhooks, "enable-webhooks", false, "Enable defaulting and validating admission webhooks.")
+	flag.IntVar(&webhookPort, "webhook-port", 9443, "The port that the admission webhook server serves on.")
+	flag.StringVar(&webhookCertDir, "webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs",
+		"The directory containing TLS certificates (tls.crt and tls.key) for the admission webhook server.")
 
 	opts := zap.Options{
 		Development: false,
@@ -66,7 +75,7 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	mgrOpts := ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
 			BindAddress:   metricsAddr,
@@ -75,7 +84,15 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "rolloutguard.rollout.kayd.dev",
-	})
+	}
+	if enableWebhooks {
+		mgrOpts.WebhookServer = webhook.NewServer(webhook.Options{
+			Port:    webhookPort,
+			CertDir: webhookCertDir,
+		})
+	}
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
@@ -92,6 +109,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	if enableWebhooks {
+		if err = webhookv1alpha1.SetupCanaryRolloutWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "CanaryRollout")
+			os.Exit(1)
+		}
+		if err = webhookv1alpha1.SetupMetricTemplateWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "MetricTemplate")
+			os.Exit(1)
+		}
+	}
+
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
@@ -101,7 +129,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting RolloutGuard manager")
+	setupLog.Info("starting RolloutGuard manager", "webhooksEnabled", enableWebhooks, "leaderElection", enableLeaderElection)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)

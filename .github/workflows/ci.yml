@@ -37,10 +37,12 @@ jobs:
         run: go vet ./...
       - name: Install controller-gen
         run: go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
-      - name: Regenerate deepcopy, CRDs, and RBAC
+      - name: Regenerate deepcopy, CRDs, RBAC, and webhook manifests
         run: |
           controller-gen object:headerFile="hack/boilerplate.go.txt" paths="./..."
           controller-gen rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+      - name: Verify Helm CRDs match config/crd/bases
+        run: diff -ru config/crd/bases deploy/helm/rolloutguard/crds
       - name: Verify no generated code or manifest drift
         run: git diff --exit-code
 
@@ -59,6 +61,21 @@ jobs:
           echo "KUBEBUILDER_ASSETS=$(setup-envtest use -p path)" >> "$GITHUB_ENV"
       - name: Run unit and envtest integration tests
         run: go test -race -v ./...
+
+  helm:
+    name: helm lint & template
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint Helm chart (default values)
+        run: helm lint deploy/helm/rolloutguard --strict
+      - name: Render Helm chart (default values)
+        run: helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system > /dev/null
+      - name: Lint & render Helm chart (HA + webhooks + cert-manager + ServiceMonitor)
+        run: |
+          helm lint deploy/helm/rolloutguard --strict             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true
+          helm template rolloutguard deploy/helm/rolloutguard --namespace rolloutguard-system             --set replicaCount=2             --set webhooks.enabled=true             --set webhooks.certManager.enabled=true             --set metrics.serviceMonitor.enabled=true > /dev/null
 
   docker:
     name: docker build
