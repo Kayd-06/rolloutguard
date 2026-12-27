@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>RolloutGuard Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><rect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%234f8cff%22/></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">RG</span>
+      <div>
+        <h1>RolloutGuard</h1>
+        <p class="subtitle">Live canary rollouts &middot; read-only</p>
+      </div>
+    </div>
+    <div class="controls">
+      <label class="control">
+        <span>Namespace</span>
+        <select id="namespace-filter"><option value="">All namespaces</option></select>
+      </label>
+      <label class="control">
+        <span>Phase</span>
+        <select id="phase-filter">
+          <option value="">All phases</option>
+          <option>Initializing</option>
+          <option>Progressing</option>
+          <option>Analyzing</option>
+          <option>Promoting</option>
+          <option>RollingBack</option>
+          <option>Succeeded</option>
+          <option>Degraded</option>
+        </select>
+      </label>
+      <label class="control grow">
+        <span>Search</span>
+        <input id="search" type="search" placeholder="Filter by name, image, or target" autocomplete="off">
+      </label>
+      <span id="conn" class="pill conn connecting" role="status" aria-live="polite">Connecting</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpis" aria-label="Summary">
+      <div class="kpi"><span class="kpi-label">Total</span><span class="kpi-value" id="kpi-total">0</span></div>
+      <div class="kpi accent-blue"><span class="kpi-label">Progressing</span><span class="kpi-value" id="kpi-progressing">0</span></div>
+      <div class="kpi accent-amber"><span class="kpi-label">Waiting Approval</span><span class="kpi-value" id="kpi-waiting">0</span></div>
+      <div class="kpi accent-violet"><span class="kpi-label">Paused</span><span class="kpi-value" id="kpi-paused">0</span></div>
+      <div class="kpi accent-green"><span class="kpi-label">Succeeded</span><span class="kpi-value" id="kpi-succeeded">0</span></div>
+      <div class="kpi accent-red"><span class="kpi-label">Rolled Back</span><span class="kpi-value" id="kpi-rolledback">0</span></div>
+    </section>
+
+    <div class="layout">
+      <section class="panel list-panel" aria-label="Rollouts">
+        <div class="panel-head">
+          <h2>Rollouts</h2>
+          <span id="list-count" class="muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="rollouts">
+            <thead>
+              <tr>
+                <th>Rollout</th>
+                <th>Phase</th>
+                <th>Canary image</th>
+                <th>Traffic split</th>
+                <th>Step</th>
+                <th>Statistics</th>
+              </tr>
+            </thead>
+            <tbody id="rollout-rows"></tbody>
+          </table>
+          <p id="empty" class="empty" hidden>No rollouts match the current filters.</p>
+        </div>
+      </section>
+
+      <aside id="detail" class="panel detail-panel" aria-label="Rollout details">
+        <p class="empty">Select a rollout to see its steps, traffic routing, statistical analysis, conditions, and revision history.</p>
+      </aside>
+    </div>
+    <footer class="muted" id="updated"></footer>
+  </main>
+</body>
+</html>

@@ -364,6 +364,37 @@ kubectl krew install --manifest rolloutguard.yaml
 kubectl rolloutguard watch sample-api-rollout
 ```
 
+### 4. Watch Rollouts in the Embedded Live Web UI
+
+The manager can serve an embedded, **read-only** web dashboard. The dashboard, its CSS, and its JavaScript are compiled into the controller binary with `go:embed`, so it has no build step and loads no external fonts, scripts, or CDNs. It works fully offline and in air-gapped clusters. It is disabled by default. Enable it with `--ui-bind-address` (for example `:8090`); an empty value or `0` keeps it disabled, matching the `--metrics-bind-address` convention.
+
+The dashboard only answers `GET` and `HEAD` requests and returns `405 Method Not Allowed` for every other method. It has no mutation endpoints and needs no extra RBAC, because it reads `CanaryRollout`s and Deployment replica counts from the manager's cache instead of the Kubernetes API server. Responses carry strict security headers (`Content-Security-Policy` limited to `'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`), and the browser code inserts every Kubernetes value with `textContent`.
+
+```bash
+# Run locally against your current kubeconfig context
+go run ./cmd/manager --ui-bind-address=:8090
+# open http://localhost:8090
+
+# Or enable it in the Helm chart (adds --ui-bind-address=:8090, container port "ui",
+# and a ClusterIP Service <release>-rolloutguard-ui)
+helm upgrade --install rolloutguard deploy/helm/rolloutguard -n rolloutguard-system --create-namespace   --set ui.enabled=true
+
+kubectl -n rolloutguard-system port-forward svc/rolloutguard-ui 8090:8090
+# open http://localhost:8090
+```
+
+The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`).
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /` | Embedded single-page dashboard. |
+| `GET /api/healthz` | `{"status":"ok"}`. |
+| `GET /api/rollouts` | JSON snapshot of all `CanaryRollout`s sorted by `namespace/name`, with summary counts. Optional `?namespace=` and `?phase=` filters. |
+| `GET /api/rollouts/{namespace}/{name}` | JSON detail for one rollout (`404` if it does not exist). |
+| `GET /api/events` | Server-Sent Events stream. It sends a `rollouts` event with the current snapshot on connect, then another `rollouts` event only when the snapshot changes (checked about every 1.5s), plus periodic `: keepalive` comments. |
+
+The dashboard has no authentication of its own, so keep the Service cluster-internal (the default `ClusterIP`) and reach it through `kubectl port-forward` or an authenticating proxy.
+
 ## Supply Chain: SBOM and Signatures
 
 - **Container images** (`ghcr.io/kayd-06/rolloutguard`) are built for `linux/amd64` and `linux/arm64` by `.github/workflows/images.yml`. The `Dockerfile` compiles the manager on the builder's native platform (`FROM --platform=$BUILDPLATFORM`) and cross-compiles with `GOOS=$TARGETOS GOARCH=$TARGETARCH`, and the distroless final stage has no `RUN` steps, so `arm64` images build without QEMU emulation. Buildx attaches an SBOM and max-mode provenance attestations, and the pushed image digest is signed with keyless Cosign (GitHub OIDC).

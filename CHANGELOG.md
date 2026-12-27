@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Embedded Read-Only Live Web UI (#18):**
+  - Added `internal/ui`, an embedded dashboard HTTP server (`go:embed static/*`) that implements `manager.Runnable` with graceful shutdown, `ReadHeaderTimeout`, and strict security headers. It is read-only (`GET`/`HEAD` only, `405` otherwise) and reads through the manager's cached client, so it needs no additional RBAC.
+  - Endpoints: `/` (dashboard), `/api/healthz`, `/api/rollouts` (sorted by `namespace/name`, summary counts by phase, optional `?namespace=` and `?phase=` filters), `/api/rollouts/{namespace}/{name}`, and `/api/events` (Server-Sent Events with an initial snapshot, change-only updates, and keepalive comments).
+  - The dark-mode dashboard shows live connection status, filters and search, KPI counts, traffic split bars, canary step progression, traffic routing badges, a statistical canary analysis card, Conditions, and revision history. It uses vanilla JS and no external resources.
+  - Added the manager flag `--ui-bind-address` (disabled by default; `0` also disables it) and Helm values `ui.enabled`, `ui.port`, and `ui.service.type`, which expose container port `ui` and a `<release>-rolloutguard-ui` Service.
+  - Added unit tests (including SSE streaming under `-race`), an `envtest` integration test, and README documentation.
+
 - **Pure-Go Statistical Canary Analysis (#17):**
   - Added optional `spec.statistical` to `MetricTemplate` in `v1alpha1` and `v1beta1` (`method` `mannWhitneyU`|`welchT`, default `mannWhitneyU`; `direction` `lowerIsBetter`|`higherIsBetter`|`twoSided`, default `lowerIsBetter`; `alpha` default `"0.05"`; `minSamples` default `10`; `minEffectSize` default `"0"`; `rangeWindow` default `5m`; `rangeStep` default `15s`), with lossless `v1alpha1` <-> `v1beta1` conversion.
   - Added CRD CEL validation on both versions: `statistical` requires `provider: prometheus` with `prometheus.baselineQuery`, `alpha` must be in `(0, 0.5]`, plus schema bounds (`minSamples >= 2`, non-negative decimal `minEffectSize`, duration patterns, method/direction enums). The `MetricTemplate` admission webhook applies the same checks and no longer requires `maxDelta`/`maxRatio` when `statistical` is set alongside `baselineQuery`.
