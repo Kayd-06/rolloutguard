@@ -35,6 +35,19 @@ stateDiagram-v2
     Degraded --> Initializing: New CanaryImage
 ```
 
+## Two-Minute Local Demo
+
+To see RolloutGuard work end to end on your machine, run the one-command [`kind`](https://kind.sigs.k8s.io/) demo. You need `docker`, `kind`, `kubectl`, `helm`, and `go`:
+
+```bash
+./examples/kind-demo/run.sh                   # Act 1: passing weighted canary, Act 2: fault-injected automatic rollback + undo dry run
+./examples/kind-demo/run.sh --scenario all    # also run the Blue-Green preview, manual promotion, and cutover walkthrough
+./examples/kind-demo/run.sh --no-wait         # exit after the walkthrough (non-interactive / CI)
+./examples/kind-demo/run.sh --cleanup         # delete the rolloutguard-demo kind cluster
+```
+
+The script creates or reuses a `kind` cluster named `rolloutguard-demo`. It builds and loads the controller and the demo-app images (v1 stable, v2 healthy, v3 faulty), installs the Gateway API `HTTPRoute` CRD, the local Helm chart with `ui.enabled=true`, and the self-contained Prometheus from the e2e suite, and port-forwards the embedded live Web UI to <http://localhost:8090>. Act 1 promotes a healthy canary that scores 100 / Pass on weighted Prometheus metrics. Act 2 rolls out a fault-injecting canary, and RolloutGuard detects the 5xx spike and automatically rolls traffic back to 100% stable (`Degraded`). See [`examples/kind-demo/README.md`](examples/kind-demo/README.md) for details.
+
 ## Quickstart
 
 ### 1. Install with Helm
