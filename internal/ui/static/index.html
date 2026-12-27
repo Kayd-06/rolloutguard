@@ -7,15 +7,22 @@
   <title>RolloutGuard Dashboard</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><rect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%234f8cff%22/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><rect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%230b0e12%22/><path d=%22M8 2 13 4v4c0 3-2.2 5.2-5 6-2.8-.8-5-3-5-6V4z%22 fill=%22none%22 stroke=%22%2338d6f0%22 stroke-width=%221.4%22/></svg>">
 </head>
 <body>
-  <header class="topbar">
+  <div class="ambient" aria-hidden="true"></div>
+
+  <header class="topbar" id="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true">RG</span>
-      <div>
-        <h1>RolloutGuard</h1>
-        <p class="subtitle">Live canary rollouts &middot; read-only</p>
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" focusable="false">
+          <path d="M12 2.5 20 5.5v6c0 4.6-3.3 8.2-8 9.9-4.7-1.7-8-5.3-8-9.9v-6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M7.5 12.5h2.2l1.4-3.4 2 6 1.3-2.6h2.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>RolloutGuard<span class="brand-sep">/</span><span class="brand-sub">rollouts</span></h1>
+        <p class="subtitle">progressive delivery control plane <span class="ro-tag">read-only</span></p>
       </div>
     </div>
     <div class="controls">
@@ -37,28 +44,28 @@
         </select>
       </label>
       <label class="control grow">
-        <span>Search</span>
-        <input id="search" type="search" placeholder="Filter by name, image, or target" autocomplete="off">
+        <span>Search <kbd>/</kbd></span>
+        <input id="search" type="search" placeholder="name, image, deployment" autocomplete="off" spellcheck="false">
       </label>
-      <span id="conn" class="pill conn connecting" role="status" aria-live="polite">Connecting</span>
+      <span id="conn" class="conn connecting" role="status" aria-live="polite"><span class="conn-dot"></span><span class="conn-text">Connecting</span></span>
     </div>
   </header>
 
   <main>
     <section class="kpis" aria-label="Summary">
-      <div class="kpi"><span class="kpi-label">Total</span><span class="kpi-value" id="kpi-total">0</span></div>
-      <div class="kpi accent-blue"><span class="kpi-label">Progressing</span><span class="kpi-value" id="kpi-progressing">0</span></div>
-      <div class="kpi accent-amber"><span class="kpi-label">Waiting Approval</span><span class="kpi-value" id="kpi-waiting">0</span></div>
-      <div class="kpi accent-violet"><span class="kpi-label">Paused</span><span class="kpi-value" id="kpi-paused">0</span></div>
-      <div class="kpi accent-green"><span class="kpi-label">Succeeded</span><span class="kpi-value" id="kpi-succeeded">0</span></div>
-      <div class="kpi accent-red"><span class="kpi-label">Rolled Back</span><span class="kpi-value" id="kpi-rolledback">0</span></div>
+      <div class="kpi tilt" data-tone="neutral"><span class="kpi-label">Total</span><span class="kpi-value num" id="kpi-total">0</span><span class="kpi-foot">CanaryRollouts</span></div>
+      <div class="kpi tilt" data-tone="cyan"><span class="kpi-label">Progressing</span><span class="kpi-value num" id="kpi-progressing">0</span><span class="kpi-foot">shifting traffic</span></div>
+      <div class="kpi tilt" data-tone="amber"><span class="kpi-label">Waiting Approval</span><span class="kpi-value num" id="kpi-waiting">0</span><span class="kpi-foot">manual gate</span></div>
+      <div class="kpi tilt" data-tone="amber"><span class="kpi-label">Paused</span><span class="kpi-value num" id="kpi-paused">0</span><span class="kpi-foot">spec.paused</span></div>
+      <div class="kpi tilt" data-tone="emerald"><span class="kpi-label">Succeeded</span><span class="kpi-value num" id="kpi-succeeded">0</span><span class="kpi-foot">promoted</span></div>
+      <div class="kpi tilt" data-tone="crimson"><span class="kpi-label">Rolled Back</span><span class="kpi-value num" id="kpi-rolledback">0</span><span class="kpi-foot">degraded</span></div>
     </section>
 
     <div class="layout">
       <section class="panel list-panel" aria-label="Rollouts">
         <div class="panel-head">
-          <h2>Rollouts</h2>
-          <span id="list-count" class="muted"></span>
+          <h2><span class="head-tick" aria-hidden="true"></span>Rollouts</h2>
+          <span id="list-count" class="muted num"></span>
         </div>
         <div class="table-wrap">
           <table class="rollouts">
@@ -68,7 +75,7 @@
                 <th>Phase</th>
                 <th>Canary image</th>
                 <th>Traffic split</th>
-                <th>Step</th>
+                <th class="ta-r">Step</th>
                 <th>Statistics</th>
               </tr>
             </thead>
@@ -76,13 +83,23 @@
           </table>
           <p id="empty" class="empty" hidden>No rollouts match the current filters.</p>
         </div>
+        <div class="panel-foot muted">
+          <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> or <kbd>j</kbd><kbd>k</kbd> navigate</span>
+          <span><kbd>/</kbd> search</span>
+          <span><kbd>Esc</kbd> clear filters</span>
+        </div>
       </section>
 
-      <aside id="detail" class="panel detail-panel" aria-label="Rollout details">
-        <p class="empty">Select a rollout to see its steps, traffic routing, statistical analysis, conditions, and revision history.</p>
+      <aside id="detail" class="detail-panel" aria-label="Rollout details">
+        <div class="panel"><p class="empty">Select a rollout to inspect its traffic flow, steps, statistical analysis, conditions, and revision history.</p></div>
       </aside>
     </div>
-    <footer class="muted" id="updated"></footer>
+    <footer class="statusbar">
+      <span class="muted">stream <span class="num">/api/events</span></span>
+      <span class="muted num" id="updated"></span>
+    </footer>
   </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
