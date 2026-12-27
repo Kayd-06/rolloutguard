@@ -42,6 +42,7 @@ import (
 	"github.com/Kayd-06/rolloutguard/internal/notify"
 	"github.com/Kayd-06/rolloutguard/internal/telemetry"
 	"github.com/Kayd-06/rolloutguard/internal/traffic"
+	"github.com/Kayd-06/rolloutguard/internal/ui"
 	webhookv1alpha1 "github.com/Kayd-06/rolloutguard/internal/webhook/v1alpha1"
 )
 
@@ -69,6 +70,7 @@ func main() {
 	var otelInsecure bool
 	var otelSampleRatio float64
 	var maxConcurrentReconciles int
+	var uiBindAddress string
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metrics endpoint binds to. Use 0 to disable.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -86,6 +88,8 @@ func main() {
 	flag.Float64Var(&otelSampleRatio, "otel-sample-ratio", 1.0, "Fraction of root traces to sample, between 0 and 1.")
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 4,
 		"Maximum number of CanaryRollouts reconciled concurrently.")
+	flag.StringVar(&uiBindAddress, "ui-bind-address", "",
+		"The address the embedded read-only live web dashboard binds to (for example :8090). Empty or 0 disables the dashboard.")
 
 	opts := zap.Options{
 		Development: false,
@@ -183,6 +187,19 @@ func main() {
 		}
 	}
 
+	uiEnabled := uiBindAddress != "" && uiBindAddress != "0"
+	if uiEnabled {
+		uiServer, err := ui.NewServer(mgr.GetClient(), ui.Options{BindAddress: uiBindAddress})
+		if err != nil {
+			setupLog.Error(err, "unable to create web dashboard server")
+			os.Exit(1)
+		}
+		if err := mgr.Add(uiServer); err != nil {
+			setupLog.Error(err, "unable to add web dashboard server to manager")
+			os.Exit(1)
+		}
+	}
+
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
@@ -193,7 +210,8 @@ func main() {
 	}
 
 	setupLog.Info("starting RolloutGuard manager", "webhooksEnabled", enableWebhooks, "leaderElection", enableLeaderElection,
-		"maxConcurrentReconciles", maxConcurrentReconciles, "tracingEnabled", strings.TrimSpace(otelEndpoint) != "")
+		"maxConcurrentReconciles", maxConcurrentReconciles, "tracingEnabled", strings.TrimSpace(otelEndpoint) != "",
+		"uiEnabled", uiEnabled, "uiBindAddress", uiBindAddress)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)

@@ -51,6 +51,15 @@ grafanaDashboard:
     grafana_dashboard: "1"
   annotations: {}
 
+# Embedded read-only live web dashboard (GET/HEAD only, served from the manager's cache).
+ui:
+  # Enable the dashboard (--ui-bind-address) and its ClusterIP Service for kubectl port-forward.
+  enabled: false
+  # Dashboard port inside the controller container.
+  port: 8090
+  service:
+    type: ClusterIP
+
 healthProbe:
   bindAddress: ":8081"
   port: 8081

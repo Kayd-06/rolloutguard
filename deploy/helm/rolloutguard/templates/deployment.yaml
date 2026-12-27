@@ -50,6 +50,11 @@ spec:
             {{- if .Values.metrics.secure }}
             - --metrics-secure=true
             {{- end }}
+            {{- with .Values.ui }}
+            {{- if .enabled }}
+            - --ui-bind-address=:{{ .port | default 8090 }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.webhooks.enabled }}
             - --enable-webhooks=true
             - --webhook-port={{ .Values.webhooks.port }}
@@ -62,6 +67,13 @@ spec:
             - name: healthz
               containerPort: {{ .Values.healthProbe.port }}
               protocol: TCP
+            {{- with .Values.ui }}
+            {{- if .enabled }}
+            - name: ui
+              containerPort: {{ .port | default 8090 }}
+              protocol: TCP
+            {{- end }}
+            {{- end }}
             {{- if .Values.webhooks.enabled }}
             - name: webhook
               containerPort: {{ .Values.webhooks.port }}
