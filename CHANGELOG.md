@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
 ### Added
 - **One-Command Local `kind` Demo:**
   - Added `examples/kind-demo/run.sh` (and `examples/kind-demo/README.md`). It creates or reuses a `rolloutguard-demo` kind cluster, builds and loads the controller and demo-app images (v1 stable, v2 healthy, v3 faulty), installs the vendored Gateway API `HTTPRoute` CRD, the local Helm chart with `ui.enabled=true`, and the self-contained e2e Prometheus, and port-forwards the embedded live Web UI to `http://localhost:8090` (`--ui-port`).
@@ -110,5 +112,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`kubectl-rolloutguard` CLI Plugin (#4):** Cobra-based `kubectl` plugin (`list`, `status --watch`, `pause`, `resume`, `promote [--full]`, `abort`, `version`), `rollout.kayd.dev/promote` controller annotation support, and end-to-end CLI + webhook `envtest` tests.
 - **Fault-Injectable Demo App, Live `kind` E2E & Benchmarks (#5):** Zero-dependency Go demo app (`examples/demo-app/`), live `kind` e2e test script and CI job proving progressive promotion and SLO-triggered automatic rollback, Go benchmarks, GHCR multi-arch image publishing workflow (`.github/workflows/images.yml`), and architecture/quickstart documentation.
 
-[Unreleased]: https://github.com/Kayd-06/rolloutguard/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Kayd-06/rolloutguard/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Kayd-06/rolloutguard/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Kayd-06/rolloutguard/compare/v1.0.0...v1.1.0
