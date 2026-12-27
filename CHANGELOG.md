@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Blue-Green Deployment Strategy:**
+  - Added optional `spec.blueGreen` to `CanaryRollout` in `v1alpha1` and `v1beta1` (`activeService`, `previewService`, `autoPromotionEnabled` default `false`, `autoPromotionSeconds`, `scaleDownDelaySeconds` default `30`, `prePromotionAnalysis`, `postPromotionAnalysis`) and `status.blueGreen` (`state`, resolved Services, `activeSelector`, `previewSelector`, `previewReady`, `previewReadyAt`, `promotionApproved`, `cutoverAt`, `scaleDownAt`), with lossless `v1alpha1` <-> `v1beta1` conversion.
+  - `spec.steps` is now optional in the schema but still required unless `spec.blueGreen` is set; CEL rules and the admission webhook reject `spec.blueGreen` combined with `spec.steps`, canary rollouts without steps, and `autoPromotionSeconds` without `autoPromotionEnabled`. Existing canary manifests are unchanged.
+  - Added the Blue-Green state machine: preview Deployment scaled to baseline while live traffic stays on blue, preview readiness check, pre-promotion analysis, manual promotion gate or automatic promotion (with optional delay), atomic 100% cutover to green (Gateway API `HTTPRoute` weights, or active Service selector switching without an `HTTPRoute`), post-promotion analysis during the scale-down delay with instant rollback to the warm previous revision, then target Deployment update, traffic hand-back, preview scale-down, revision history, events, notifications, and `Succeeded`. `spec.abort` returns traffic to blue. The controller and Helm ClusterRole gain `get/list/watch/update/patch` on Services for selector switching.
+  - `kubectl rolloutguard list`, `status`, and `watch` show the strategy (`Canary`/`BlueGreen`) and Blue-Green state; the embedded live Web UI shows a Blue-Green badge, strategy card, and BLUE/GREEN traffic-flow view with a preview lane.
+  - Added `examples/blue-green-rollout.yaml`, envtest coverage for manual promotion, auto promotion, pre-promotion and post-promotion analysis failures, CEL/webhook validation, conversion round trips, and CLI/UI tests.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

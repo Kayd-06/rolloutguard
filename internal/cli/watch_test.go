@@ -375,6 +375,7 @@ func TestStatusDashboardAndBackwardCompatibleStatus(t *testing.T) {
 	}
 	want := "Name:          web-rollout\n" +
 		"Namespace:     default\n" +
+		"Strategy:      Canary\n" +
 		"Phase:         Analyzing\n" +
 		"Progress:      " + renderProgressBar(40, 20) + " 40% (step 1/4)\n" +
 		"Target:        Deployment/web\n" +

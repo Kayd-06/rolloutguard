@@ -1,0 +1,78 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: checkout-route
+  namespace: default
+spec:
+  parentRefs:
+    - name: main-gateway
+  rules:
+    - backendRefs:
+        - name: checkout
+          port: 80
+          weight: 100
+        - name: checkout-rollout-canary
+          port: 80
+          weight: 0
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: checkout-preview-smoke
+  namespace: default
+spec:
+  provider: http
+  http:
+    # Reach the preview (green) revision through the preview Service before cutover.
+    url: http://checkout-preview.default.svc:80/healthz
+    method: GET
+    expectedStatus: 200
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: checkout-error-rate
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc:9090
+    query: sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}",status=~"5.."}[1m])) / sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}"}[1m]))
+  successCondition:
+    maxValue: "0.01"
+---
+# Blue-Green rollout: the new revision runs as the preview Deployment and is reachable through
+# the preview Service while 100% of live traffic stays on the active (blue) revision.
+# After the preview is ready and prePromotionAnalysis passes, the rollout waits for
+#   kubectl rolloutguard promote checkout-rollout
+# then cuts 100% of traffic over to green in one HTTPRoute update. The previous revision stays
+# warm for scaleDownDelaySeconds (60s here); if postPromotionAnalysis fails or the rollout is
+# aborted during that window, traffic is switched back to the warm previous revision instantly.
+apiVersion: rollout.kayd.dev/v1beta1
+kind: CanaryRollout
+metadata:
+  name: checkout-rollout
+  namespace: default
+spec:
+  targetRef:
+    name: checkout
+    containerName: app
+  canaryImage: ghcr.io/org/checkout:v2.0.0
+  trafficRouting:
+    httpRouteRef:
+      name: checkout-route
+    stableServiceName: checkout
+    canaryServiceName: checkout-rollout-canary
+  blueGreen:
+    activeService: checkout
+    previewService: checkout-preview
+    autoPromotionEnabled: false
+    scaleDownDelaySeconds: 60
+    prePromotionAnalysis:
+      templates:
+        - name: checkout-preview-smoke
+      failureLimit: 1
+    postPromotionAnalysis:
+      templates:
+        - name: checkout-error-rate
+      failureLimit: 2

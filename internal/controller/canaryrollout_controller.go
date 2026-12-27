@@ -111,6 +111,7 @@ type CanaryRolloutReconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;update;patch
 
 // Reconcile drives a CanaryRollout through:
 // Initializing -> Progressing -> Analyzing -> Promoting -> Succeeded
@@ -199,6 +200,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.LastStatisticalAnalysis = nil
 		rollout.Status.StepStartedAt = nil
 		delete(rollout.Annotations, RolloutStartedAtAnnotation)
+		rollout.Status.BlueGreen = nil
 		clearManualGate(&rollout, "NewRolloutStarted", "Starting new rollout cycle")
 		rollout.Status.CanaryImage = rollout.Spec.CanaryImage
 		rollout.Status.ObservedGeneration = rollout.Generation
@@ -248,6 +250,9 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Handle manual promotion annotation ("step" or "full") on active pre-promotion phases.
 	if mode := rollout.Annotations[PromoteAnnotation]; mode != "" {
+		if IsBlueGreen(&rollout) {
+			return r.reconcileBlueGreenPromote(ctx, &rollout, mode)
+		}
 		return r.reconcileManualPromote(ctx, &rollout, mode)
 	}
 
@@ -269,6 +274,10 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	} else {
 		setCondition(&rollout, ConditionPaused, metav1.ConditionFalse, "RolloutActive", "Rollout is not paused")
+	}
+
+	if IsBlueGreen(&rollout) {
+		return r.reconcileBlueGreen(ctx, &rollout, &stable)
 	}
 
 	switch rollout.Status.Phase {
@@ -385,6 +394,11 @@ func (r *CanaryRolloutReconciler) reconcileDelete(ctx context.Context, rollout *
 
 	if err := r.router().Reset(ctx, rollout, stable, canary); err != nil {
 		return ctrl.Result{}, err
+	}
+	if IsBlueGreen(rollout) && !blueGreenUsesGateway(rollout) {
+		if err := r.restoreBlueGreenServices(ctx, rollout); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	if canary != nil {

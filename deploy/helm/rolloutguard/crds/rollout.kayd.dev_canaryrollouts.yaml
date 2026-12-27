@@ -97,6 +97,132 @@ spec:
                       type: object
                     type: array
                 type: object
+              blueGreen:
+                description: |-
+                  BlueGreen optionally selects the Blue-Green deployment strategy instead of canary steps.
+                  Mutually exclusive with spec.steps. When omitted, the rollout uses the canary strategy.
+                properties:
+                  activeService:
+                    description: |-
+                      ActiveService is the Service that receives live production traffic.
+                      Defaults to trafficRouting.stableServiceName, or spec.targetRef.name when omitted.
+                      Without a Gateway API HTTPRoute, RolloutGuard switches this Service's selector between
+                      the active and preview revisions.
+                    type: string
+                  autoPromotionEnabled:
+                    description: |-
+                      AutoPromotionEnabled automatically cuts traffic over to the preview revision once it is
+                      ready and pre-promotion analysis passes. When false (default), the rollout waits for
+                      manual promotion via kubectl rolloutguard promote (or annotation
+                      rollout.kayd.dev/promote: step|full).
+                    type: boolean
+                  autoPromotionSeconds:
+                    description: |-
+                      AutoPromotionSeconds delays automatic promotion by this many seconds after the preview is
+                      ready and pre-promotion analysis passes. Only valid when autoPromotionEnabled is true.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  postPromotionAnalysis:
+                    description: |-
+                      PostPromotionAnalysis optionally runs MetricTemplate checks during the scaleDownDelaySeconds
+                      window after cutover. On failure traffic is instantly switched back to the still-warm
+                      previous revision and the rollout is marked Degraded.
+                    properties:
+                      failureLimit:
+                        description: FailureLimit is the number of failed analysis
+                          checks allowed before triggering automatic rollback.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      inconclusiveLimit:
+                        description: |-
+                          InconclusiveLimit is the number of inconclusive analysis checks (for example, empty Prometheus
+                          vectors while a freshly started canary warms up) allowed before triggering automatic rollback.
+                          When omitted or 0, inconclusive evaluations are counted as failures against FailureLimit.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      templates:
+                        description: Templates lists the MetricTemplate resources
+                          evaluated at each step.
+                        items:
+                          description: MetricTemplateRef references a MetricTemplate
+                            used as an SLO gate during analysis.
+                          properties:
+                            name:
+                              description: Name of the MetricTemplate resource.
+                              minLength: 1
+                              type: string
+                            namespace:
+                              description: Namespace of the MetricTemplate resource.
+                                Defaults to the CanaryRollout namespace.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                    type: object
+                  prePromotionAnalysis:
+                    description: |-
+                      PrePromotionAnalysis optionally runs MetricTemplate checks against the preview revision
+                      before cutover. On failure the rollout is rolled back without ever sending live traffic
+                      to the preview revision.
+                    properties:
+                      failureLimit:
+                        description: FailureLimit is the number of failed analysis
+                          checks allowed before triggering automatic rollback.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      inconclusiveLimit:
+                        description: |-
+                          InconclusiveLimit is the number of inconclusive analysis checks (for example, empty Prometheus
+                          vectors while a freshly started canary warms up) allowed before triggering automatic rollback.
+                          When omitted or 0, inconclusive evaluations are counted as failures against FailureLimit.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      templates:
+                        description: Templates lists the MetricTemplate resources
+                          evaluated at each step.
+                        items:
+                          description: MetricTemplateRef references a MetricTemplate
+                            used as an SLO gate during analysis.
+                          properties:
+                            name:
+                              description: Name of the MetricTemplate resource.
+                              minLength: 1
+                              type: string
+                            namespace:
+                              description: Namespace of the MetricTemplate resource.
+                                Defaults to the CanaryRollout namespace.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                    type: object
+                  previewService:
+                    description: |-
+                      PreviewService is the Service used to reach the preview (green) revision before cutover,
+                      so operators can test the new revision without exposing it to live traffic.
+                      Defaults to trafficRouting.canaryServiceName, or "<rollout-name>-canary" when omitted.
+                    type: string
+                  scaleDownDelaySeconds:
+                    default: 30
+                    description: |-
+                      ScaleDownDelaySeconds keeps the previous active revision warm after cutover so an abort or
+                      a failed post-promotion analysis can switch traffic back without a cold start. The previous
+                      revision is scaled down once the delay elapses. Defaults to 30.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: autoPromotionSeconds requires autoPromotionEnabled
+                  rule: '!has(self.autoPromotionSeconds) || self.autoPromotionSeconds
+                    == 0 || (has(self.autoPromotionEnabled) && self.autoPromotionEnabled)'
               canaryImage:
                 description: CanaryImage is the candidate container image to roll
                   out progressively.
@@ -188,8 +314,9 @@ spec:
                 minimum: 1
                 type: integer
               steps:
-                description: Steps defines the ordered traffic weights and soak durations
-                  for the rollout.
+                description: |-
+                  Steps defines the ordered traffic weights and soak durations for the canary rollout.
+                  Required unless spec.blueGreen is set; must be empty when spec.blueGreen is set.
                 items:
                   description: CanaryStep defines a single traffic-shifting stage
                     in a canary rollout.
@@ -324,12 +451,76 @@ spec:
                     || has(self.httpRouteRef)'
             required:
             - canaryImage
-            - steps
             - targetRef
             type: object
+            x-kubernetes-validations:
+            - message: steps is required unless spec.blueGreen is set
+              rule: has(self.blueGreen) || (has(self.steps) && size(self.steps) >
+                0)
+            - message: spec.blueGreen and spec.steps are mutually exclusive
+              rule: '!has(self.blueGreen) || !has(self.steps) || size(self.steps)
+                == 0'
           status:
             description: CanaryRolloutStatus defines the observed state of CanaryRollout.
             properties:
+              blueGreen:
+                description: BlueGreen records the observed Blue-Green state when
+                  spec.blueGreen is set.
+                properties:
+                  activeSelector:
+                    description: |-
+                      ActiveSelector describes which revision the active Service currently selects
+                      ("blue" for the previous revision, "green" for the new revision).
+                    type: string
+                  activeService:
+                    description: ActiveService is the resolved Service receiving live
+                      traffic.
+                    type: string
+                  cutoverAt:
+                    description: CutoverAt is the time live traffic was switched to
+                      the preview (green) revision.
+                    format: date-time
+                    type: string
+                  previewReady:
+                    description: PreviewReady is true once the preview Deployment
+                      is available with the new revision.
+                    type: boolean
+                  previewReadyAt:
+                    description: PreviewReadyAt is the time the preview Deployment
+                      first became available.
+                    format: date-time
+                    type: string
+                  previewSelector:
+                    description: PreviewSelector describes which revision the preview
+                      Service selects.
+                    type: string
+                  previewService:
+                    description: PreviewService is the resolved Service that reaches
+                      the preview revision.
+                    type: string
+                  promotionApproved:
+                    description: PromotionApproved is true once manual promotion was
+                      requested for this cycle.
+                    type: boolean
+                  scaleDownAt:
+                    description: ScaleDownAt is the earliest time the previous active
+                      revision may be scaled down.
+                    format: date-time
+                    type: string
+                  state:
+                    description: State is the detailed Blue-Green lifecycle state.
+                    enum:
+                    - PreviewProvisioning
+                    - PreviewReady
+                    - PrePromotionAnalysis
+                    - WaitingApproval
+                    - AutoPromotionDelay
+                    - ScaleDownDelay
+                    - Finalizing
+                    - Completed
+                    - RolledBack
+                    type: string
+                type: object
               canaryImage:
                 description: CanaryImage is the candidate container image currently
                   being rolled out.
@@ -634,6 +825,132 @@ spec:
                       type: object
                     type: array
                 type: object
+              blueGreen:
+                description: |-
+                  BlueGreen optionally selects the Blue-Green deployment strategy instead of canary steps.
+                  Mutually exclusive with spec.steps. When omitted, the rollout uses the canary strategy.
+                properties:
+                  activeService:
+                    description: |-
+                      ActiveService is the Service that receives live production traffic.
+                      Defaults to trafficRouting.stableServiceName, or spec.targetRef.name when omitted.
+                      Without a Gateway API HTTPRoute, RolloutGuard switches this Service's selector between
+                      the active and preview revisions.
+                    type: string
+                  autoPromotionEnabled:
+                    description: |-
+                      AutoPromotionEnabled automatically cuts traffic over to the preview revision once it is
+                      ready and pre-promotion analysis passes. When false (default), the rollout waits for
+                      manual promotion via kubectl rolloutguard promote (or annotation
+                      rollout.kayd.dev/promote: step|full).
+                    type: boolean
+                  autoPromotionSeconds:
+                    description: |-
+                      AutoPromotionSeconds delays automatic promotion by this many seconds after the preview is
+                      ready and pre-promotion analysis passes. Only valid when autoPromotionEnabled is true.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  postPromotionAnalysis:
+                    description: |-
+                      PostPromotionAnalysis optionally runs MetricTemplate checks during the scaleDownDelaySeconds
+                      window after cutover. On failure traffic is instantly switched back to the still-warm
+                      previous revision and the rollout is marked Degraded.
+                    properties:
+                      failureLimit:
+                        description: FailureLimit is the number of failed analysis
+                          checks allowed before triggering automatic rollback.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      inconclusiveLimit:
+                        description: |-
+                          InconclusiveLimit is the number of inconclusive analysis checks (for example, empty Prometheus
+                          vectors while a freshly started canary warms up) allowed before triggering automatic rollback.
+                          When omitted or 0, inconclusive evaluations are counted as failures against FailureLimit.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      templates:
+                        description: Templates lists the MetricTemplate resources
+                          evaluated at each step.
+                        items:
+                          description: MetricTemplateRef references a MetricTemplate
+                            used as an SLO gate during analysis.
+                          properties:
+                            name:
+                              description: Name of the MetricTemplate resource.
+                              minLength: 1
+                              type: string
+                            namespace:
+                              description: Namespace of the MetricTemplate resource.
+                                Defaults to the CanaryRollout namespace.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                    type: object
+                  prePromotionAnalysis:
+                    description: |-
+                      PrePromotionAnalysis optionally runs MetricTemplate checks against the preview revision
+                      before cutover. On failure the rollout is rolled back without ever sending live traffic
+                      to the preview revision.
+                    properties:
+                      failureLimit:
+                        description: FailureLimit is the number of failed analysis
+                          checks allowed before triggering automatic rollback.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      inconclusiveLimit:
+                        description: |-
+                          InconclusiveLimit is the number of inconclusive analysis checks (for example, empty Prometheus
+                          vectors while a freshly started canary warms up) allowed before triggering automatic rollback.
+                          When omitted or 0, inconclusive evaluations are counted as failures against FailureLimit.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      templates:
+                        description: Templates lists the MetricTemplate resources
+                          evaluated at each step.
+                        items:
+                          description: MetricTemplateRef references a MetricTemplate
+                            used as an SLO gate during analysis.
+                          properties:
+                            name:
+                              description: Name of the MetricTemplate resource.
+                              minLength: 1
+                              type: string
+                            namespace:
+                              description: Namespace of the MetricTemplate resource.
+                                Defaults to the CanaryRollout namespace.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                    type: object
+                  previewService:
+                    description: |-
+                      PreviewService is the Service used to reach the preview (green) revision before cutover,
+                      so operators can test the new revision without exposing it to live traffic.
+                      Defaults to trafficRouting.canaryServiceName, or "<rollout-name>-canary" when omitted.
+                    type: string
+                  scaleDownDelaySeconds:
+                    default: 30
+                    description: |-
+                      ScaleDownDelaySeconds keeps the previous active revision warm after cutover so an abort or
+                      a failed post-promotion analysis can switch traffic back without a cold start. The previous
+                      revision is scaled down once the delay elapses. Defaults to 30.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: autoPromotionSeconds requires autoPromotionEnabled
+                  rule: '!has(self.autoPromotionSeconds) || self.autoPromotionSeconds
+                    == 0 || (has(self.autoPromotionEnabled) && self.autoPromotionEnabled)'
               canaryImage:
                 description: CanaryImage is the candidate container image to roll
                   out progressively.
@@ -725,8 +1042,9 @@ spec:
                 minimum: 1
                 type: integer
               steps:
-                description: Steps defines the ordered traffic weights and soak durations
-                  for the rollout.
+                description: |-
+                  Steps defines the ordered traffic weights and soak durations for the canary rollout.
+                  Required unless spec.blueGreen is set; must be empty when spec.blueGreen is set.
                 items:
                   description: CanaryStep defines a single traffic-shifting stage
                     in a canary rollout.
@@ -861,12 +1179,76 @@ spec:
                     || has(self.httpRouteRef)'
             required:
             - canaryImage
-            - steps
             - targetRef
             type: object
+            x-kubernetes-validations:
+            - message: steps is required unless spec.blueGreen is set
+              rule: has(self.blueGreen) || (has(self.steps) && size(self.steps) >
+                0)
+            - message: spec.blueGreen and spec.steps are mutually exclusive
+              rule: '!has(self.blueGreen) || !has(self.steps) || size(self.steps)
+                == 0'
           status:
             description: CanaryRolloutStatus defines the observed state of CanaryRollout.
             properties:
+              blueGreen:
+                description: BlueGreen records the observed Blue-Green state when
+                  spec.blueGreen is set.
+                properties:
+                  activeSelector:
+                    description: |-
+                      ActiveSelector describes which revision the active Service currently selects
+                      ("blue" for the previous revision, "green" for the new revision).
+                    type: string
+                  activeService:
+                    description: ActiveService is the resolved Service receiving live
+                      traffic.
+                    type: string
+                  cutoverAt:
+                    description: CutoverAt is the time live traffic was switched to
+                      the preview (green) revision.
+                    format: date-time
+                    type: string
+                  previewReady:
+                    description: PreviewReady is true once the preview Deployment
+                      is available with the new revision.
+                    type: boolean
+                  previewReadyAt:
+                    description: PreviewReadyAt is the time the preview Deployment
+                      first became available.
+                    format: date-time
+                    type: string
+                  previewSelector:
+                    description: PreviewSelector describes which revision the preview
+                      Service selects.
+                    type: string
+                  previewService:
+                    description: PreviewService is the resolved Service that reaches
+                      the preview revision.
+                    type: string
+                  promotionApproved:
+                    description: PromotionApproved is true once manual promotion was
+                      requested for this cycle.
+                    type: boolean
+                  scaleDownAt:
+                    description: ScaleDownAt is the earliest time the previous active
+                      revision may be scaled down.
+                    format: date-time
+                    type: string
+                  state:
+                    description: State is the detailed Blue-Green lifecycle state.
+                    enum:
+                    - PreviewProvisioning
+                    - PreviewReady
+                    - PrePromotionAnalysis
+                    - WaitingApproval
+                    - AutoPromotionDelay
+                    - ScaleDownDelay
+                    - Finalizing
+                    - Completed
+                    - RolledBack
+                    type: string
+                type: object
               canaryImage:
                 description: CanaryImage is the candidate container image currently
                   being rolled out.

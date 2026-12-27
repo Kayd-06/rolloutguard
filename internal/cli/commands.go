@@ -340,7 +340,7 @@ func formatRolloutList(w io.Writer, list *rolloutv1alpha1.CanaryRolloutList, for
 		return err
 	case "table":
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(tw, "NAMESPACE\tNAME\tPHASE\tWEIGHT\tSTEP\tTARGET\tCANARY IMAGE\tAGE")
+		_, _ = fmt.Fprintln(tw, "NAMESPACE\tNAME\tSTRATEGY\tPHASE\tWEIGHT\tSTEP\tTARGET\tCANARY IMAGE\tAGE")
 		for i := range list.Items {
 			cr := &list.Items[i]
 			phase := string(cr.Status.Phase)
@@ -348,13 +348,17 @@ func formatRolloutList(w io.Writer, list *rolloutv1alpha1.CanaryRolloutList, for
 				phase = "Pending"
 			}
 			stepStr := fmt.Sprintf("%d/%d", cr.Status.CurrentStepIndex, len(cr.Spec.Steps))
+			if cr.Spec.BlueGreen != nil {
+				stepStr = blueGreenStateLabel(cr, now)
+			}
 			age := formatAge(now.Sub(cr.CreationTimestamp.Time))
 			if cr.CreationTimestamp.IsZero() {
 				age = "<unknown>"
 			}
-			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d%%\t%s\t%s\t%s\t%s\n",
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d%%\t%s\t%s\t%s\t%s\n",
 				cr.Namespace,
 				cr.Name,
+				strategyName(cr),
 				phase,
 				cr.Status.CurrentWeight,
 				stepStr,
@@ -389,6 +393,7 @@ func formatRolloutStatus(w io.Writer, cr *rolloutv1alpha1.CanaryRollout, format 
 		}
 		_, _ = fmt.Fprintf(w, "Name:          %s\n", cr.Name)
 		_, _ = fmt.Fprintf(w, "Namespace:     %s\n", cr.Namespace)
+		_, _ = fmt.Fprintf(w, "Strategy:      %s\n", strategyName(cr))
 		_, _ = fmt.Fprintf(w, "Phase:         %s\n", phase)
 		_, _ = fmt.Fprintf(w, "Progress:      %s %d%% (step %d/%d)\n",
 			renderProgressBar(cr.Status.CurrentWeight, 20),
@@ -399,6 +404,18 @@ func formatRolloutStatus(w io.Writer, cr *rolloutv1alpha1.CanaryRollout, format 
 		_, _ = fmt.Fprintf(w, "Target:        Deployment/%s\n", cr.Spec.TargetRef.Name)
 		_, _ = fmt.Fprintf(w, "Stable Image:  %s\n", emptyFallback(cr.Status.StableImage, "<pending>"))
 		_, _ = fmt.Fprintf(w, "Canary Image:  %s\n", cr.Spec.CanaryImage)
+		if cr.Spec.BlueGreen != nil {
+			active, preview := blueGreenServiceNames(cr)
+			_, _ = fmt.Fprintf(w, "Blue-Green:    %s\n", blueGreenStateLabel(cr, time.Now()))
+			_, _ = fmt.Fprintf(w, "Live Traffic:  %s\n", blueGreenLiveRevision(cr))
+			_, _ = fmt.Fprintf(w, "Services:      active=%s preview=%s\n", active, preview)
+			if st := cr.Status.BlueGreen; st != nil {
+				_, _ = fmt.Fprintf(w, "Preview Ready: %v\n", st.PreviewReady)
+				if st.CutoverAt != nil {
+					_, _ = fmt.Fprintf(w, "Cutover At:    %s\n", st.CutoverAt.UTC().Format(time.RFC3339))
+				}
+			}
+		}
 		_, _ = fmt.Fprintf(w, "Paused/Abort:  paused=%v abort=%v\n", cr.Spec.Paused, cr.Spec.Abort)
 		if cr.Status.WaitingForApproval {
 			_, _ = fmt.Fprintf(w, "Approval:      WAITING FOR APPROVAL (run: kubectl rolloutguard promote %s)\n", cr.Name)
@@ -473,7 +490,7 @@ func rolloutSignature(cr *rolloutv1alpha1.CanaryRollout) string {
 		cr.Spec.Abort,
 		cr.Status.WaitingForApproval,
 		cr.Status.LastAnalysisMessage,
-	)
+	) + "|" + string(bgStateOf(cr))
 }
 
 // formatStatisticalStatus renders statistical canary analysis details, for example
@@ -491,4 +508,11 @@ func formatStatisticalStatus(st *rolloutv1alpha1.StatisticalAnalysisResult) stri
 	}
 	return fmt.Sprintf("%s: p=%s, effect=%s, n=%d/%d",
 		prefix, emptyFallback(st.PValue, "n/a"), emptyFallback(st.EffectSize, "n/a"), st.BaselineSamples, st.CanarySamples)
+}
+
+func bgStateOf(cr *rolloutv1alpha1.CanaryRollout) rolloutv1alpha1.BlueGreenState {
+	if cr.Status.BlueGreen == nil {
+		return ""
+	}
+	return cr.Status.BlueGreen.State
 }

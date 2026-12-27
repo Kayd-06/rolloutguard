@@ -300,6 +300,8 @@ type RolloutHistoryEntry struct {
 }
 
 // CanaryRolloutSpec defines the desired state of CanaryRollout.
+// +kubebuilder:validation:XValidation:rule="has(self.blueGreen) || (has(self.steps) && size(self.steps) > 0)",message="steps is required unless spec.blueGreen is set"
+// +kubebuilder:validation:XValidation:rule="!has(self.blueGreen) || !has(self.steps) || size(self.steps) == 0",message="spec.blueGreen and spec.steps are mutually exclusive"
 type CanaryRolloutSpec struct {
 	// TargetRef identifies the stable Deployment to progressively roll out.
 	TargetRef TargetDeploymentRef `json:"targetRef"`
@@ -308,13 +310,20 @@ type CanaryRolloutSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	CanaryImage string `json:"canaryImage"`
 
-	// Steps defines the ordered traffic weights and soak durations for the rollout.
+	// Steps defines the ordered traffic weights and soak durations for the canary rollout.
+	// Required unless spec.blueGreen is set; must be empty when spec.blueGreen is set.
 	// +kubebuilder:validation:MinItems=1
-	Steps []CanaryStep `json:"steps"`
+	// +optional
+	Steps []CanaryStep `json:"steps,omitempty"`
 
 	// TrafficRouting configures the traffic splitting mechanism. Defaults to replica-ratio mode.
 	// +optional
 	TrafficRouting *TrafficRoutingSpec `json:"trafficRouting,omitempty"`
+
+	// BlueGreen optionally selects the Blue-Green deployment strategy instead of canary steps.
+	// Mutually exclusive with spec.steps. When omitted, the rollout uses the canary strategy.
+	// +optional
+	BlueGreen *BlueGreenSpec `json:"blueGreen,omitempty"`
 
 	// Analysis configures SLO gates evaluated during canary steps.
 	// +optional
@@ -397,6 +406,10 @@ type CanaryRolloutStatus struct {
 	// +optional
 	History []RolloutHistoryEntry `json:"history,omitempty"`
 
+	// BlueGreen records the observed Blue-Green state when spec.blueGreen is set.
+	// +optional
+	BlueGreen *BlueGreenStatus `json:"blueGreen,omitempty"`
+
 	// Conditions represent the latest available observations of the rollout's state.
 	// +listType=map
 	// +listMapKey=type
@@ -467,4 +480,130 @@ type StatisticalAnalysisResult struct {
 	// CanarySamples is the number of finite canary samples compared.
 	// +optional
 	CanarySamples int32 `json:"canarySamples,omitempty"`
+}
+
+// BlueGreenSpec configures the Blue-Green deployment strategy (spec.blueGreen).
+// When set, the rollout ignores canary steps: the new (green) revision runs as the preview
+// Deployment while 100% of live traffic stays on the active (blue) revision. After the preview
+// is ready and optional pre-promotion analysis passes, traffic is cut over atomically to green
+// (manually via kubectl rolloutguard promote or automatically). The previous active revision
+// stays warm for scaleDownDelaySeconds so a failed post-promotion analysis or an abort can
+// instantly switch traffic back.
+// +kubebuilder:validation:XValidation:rule="!has(self.autoPromotionSeconds) || self.autoPromotionSeconds == 0 || (has(self.autoPromotionEnabled) && self.autoPromotionEnabled)",message="autoPromotionSeconds requires autoPromotionEnabled"
+type BlueGreenSpec struct {
+	// ActiveService is the Service that receives live production traffic.
+	// Defaults to trafficRouting.stableServiceName, or spec.targetRef.name when omitted.
+	// Without a Gateway API HTTPRoute, RolloutGuard switches this Service's selector between
+	// the active and preview revisions.
+	// +optional
+	ActiveService string `json:"activeService,omitempty"`
+
+	// PreviewService is the Service used to reach the preview (green) revision before cutover,
+	// so operators can test the new revision without exposing it to live traffic.
+	// Defaults to trafficRouting.canaryServiceName, or "<rollout-name>-canary" when omitted.
+	// +optional
+	PreviewService string `json:"previewService,omitempty"`
+
+	// AutoPromotionEnabled automatically cuts traffic over to the preview revision once it is
+	// ready and pre-promotion analysis passes. When false (default), the rollout waits for
+	// manual promotion via kubectl rolloutguard promote (or annotation
+	// rollout.kayd.dev/promote: step|full).
+	// +optional
+	AutoPromotionEnabled bool `json:"autoPromotionEnabled,omitempty"`
+
+	// AutoPromotionSeconds delays automatic promotion by this many seconds after the preview is
+	// ready and pre-promotion analysis passes. Only valid when autoPromotionEnabled is true.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	AutoPromotionSeconds *int32 `json:"autoPromotionSeconds,omitempty"`
+
+	// ScaleDownDelaySeconds keeps the previous active revision warm after cutover so an abort or
+	// a failed post-promotion analysis can switch traffic back without a cold start. The previous
+	// revision is scaled down once the delay elapses. Defaults to 30.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:default=30
+	// +optional
+	ScaleDownDelaySeconds *int32 `json:"scaleDownDelaySeconds,omitempty"`
+
+	// PrePromotionAnalysis optionally runs MetricTemplate checks against the preview revision
+	// before cutover. On failure the rollout is rolled back without ever sending live traffic
+	// to the preview revision.
+	// +optional
+	PrePromotionAnalysis *AnalysisSpec `json:"prePromotionAnalysis,omitempty"`
+
+	// PostPromotionAnalysis optionally runs MetricTemplate checks during the scaleDownDelaySeconds
+	// window after cutover. On failure traffic is instantly switched back to the still-warm
+	// previous revision and the rollout is marked Degraded.
+	// +optional
+	PostPromotionAnalysis *AnalysisSpec `json:"postPromotionAnalysis,omitempty"`
+}
+
+// BlueGreenState is the detailed Blue-Green lifecycle state recorded in status.blueGreen.state.
+// +kubebuilder:validation:Enum=PreviewProvisioning;PreviewReady;PrePromotionAnalysis;WaitingApproval;AutoPromotionDelay;ScaleDownDelay;Finalizing;Completed;RolledBack
+type BlueGreenState string
+
+// Blue-Green lifecycle states.
+const (
+	// BlueGreenPreviewProvisioning means the preview Deployment is being created or scaled up.
+	BlueGreenPreviewProvisioning BlueGreenState = "PreviewProvisioning"
+	// BlueGreenPreviewReady means the preview Deployment is available and live traffic is still on active.
+	BlueGreenPreviewReady BlueGreenState = "PreviewReady"
+	// BlueGreenPrePromotionAnalysis means pre-promotion analysis is running against the preview revision.
+	BlueGreenPrePromotionAnalysis BlueGreenState = "PrePromotionAnalysis"
+	// BlueGreenWaitingApproval means the rollout is waiting for manual promotion before cutover.
+	BlueGreenWaitingApproval BlueGreenState = "WaitingApproval"
+	// BlueGreenAutoPromotionDelay means automatic promotion is waiting for autoPromotionSeconds.
+	BlueGreenAutoPromotionDelay BlueGreenState = "AutoPromotionDelay"
+	// BlueGreenScaleDownDelay means traffic was cut over to green and the previous revision is kept warm.
+	BlueGreenScaleDownDelay BlueGreenState = "ScaleDownDelay"
+	// BlueGreenFinalizing means the target Deployment is being updated to the new revision before scale-down.
+	BlueGreenFinalizing BlueGreenState = "Finalizing"
+	// BlueGreenCompleted means the cutover finished and the previous revision was scaled down.
+	BlueGreenCompleted BlueGreenState = "Completed"
+	// BlueGreenRolledBack means live traffic is back on (or never left) the previous active revision.
+	BlueGreenRolledBack BlueGreenState = "RolledBack"
+)
+
+// BlueGreenStatus records the observed Blue-Green state of a rollout.
+type BlueGreenStatus struct {
+	// State is the detailed Blue-Green lifecycle state.
+	// +optional
+	State BlueGreenState `json:"state,omitempty"`
+
+	// ActiveService is the resolved Service receiving live traffic.
+	// +optional
+	ActiveService string `json:"activeService,omitempty"`
+
+	// PreviewService is the resolved Service that reaches the preview revision.
+	// +optional
+	PreviewService string `json:"previewService,omitempty"`
+
+	// ActiveSelector describes which revision the active Service currently selects
+	// ("blue" for the previous revision, "green" for the new revision).
+	// +optional
+	ActiveSelector string `json:"activeSelector,omitempty"`
+
+	// PreviewSelector describes which revision the preview Service selects.
+	// +optional
+	PreviewSelector string `json:"previewSelector,omitempty"`
+
+	// PreviewReady is true once the preview Deployment is available with the new revision.
+	// +optional
+	PreviewReady bool `json:"previewReady,omitempty"`
+
+	// PreviewReadyAt is the time the preview Deployment first became available.
+	// +optional
+	PreviewReadyAt *metav1.Time `json:"previewReadyAt,omitempty"`
+
+	// PromotionApproved is true once manual promotion was requested for this cycle.
+	// +optional
+	PromotionApproved bool `json:"promotionApproved,omitempty"`
+
+	// CutoverAt is the time live traffic was switched to the preview (green) revision.
+	// +optional
+	CutoverAt *metav1.Time `json:"cutoverAt,omitempty"`
+
+	// ScaleDownAt is the earliest time the previous active revision may be scaled down.
+	// +optional
+	ScaleDownAt *metav1.Time `json:"scaleDownAt,omitempty"`
 }
