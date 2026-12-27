@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **One-Command Local `kind` Demo:**
+  - Added `examples/kind-demo/run.sh` (and `examples/kind-demo/README.md`). It creates or reuses a `rolloutguard-demo` kind cluster, builds and loads the controller and demo-app images (v1 stable, v2 healthy, v3 faulty), installs the vendored Gateway API `HTTPRoute` CRD, the local Helm chart with `ui.enabled=true`, and the self-contained e2e Prometheus, and port-forwards the embedded live Web UI to `http://localhost:8090` (`--ui-port`).
+  - It runs a narrated walkthrough. Act 1 is a passing weighted canary (v1 -> v2) scored by two weighted Prometheus metrics, which ends `Succeeded`. Act 2 is a fault-injected canary (v3, `ERROR_RATE=1.0`) that RolloutGuard automatically rolls back to 100% stable (`Degraded`), followed by `kubectl rolloutguard history` and an `undo --dry-run`.
+  - Flags: `--scenario canary|blue-green|all` (Blue-Green preview, manual promotion, and cutover), `--no-wait` for non-interactive runs, `--cleanup`, and `--help`. The script checks prerequisites, loads the Prometheus and curl images into kind from the host, falls back to kube-proxy `nftables` mode when ClusterIP Services are unreachable, and always stops the port-forward on exit.
 - **Kayenta-style Weighted Multi-Metric Canary Scoring:**
   - Added optional `scoring` (`passScore` default `80`, `marginalScore` default `60`, `inconclusivePolicy` `Exclude` or `CountAsZero`) to `AnalysisSpec`, plus optional per-template `weight` (1-100, default `1`) and `critical`, in `v1alpha1` and `v1beta1`. Without `scoring`, every metric must still pass individually.
   - Added `status.lastAnalysisScore` (`score`, `verdict` `Pass`/`Marginal`/`Fail`, `passScore`, `marginalScore`, `criticalFailure`, `evaluatedAt`, per-metric breakdown), with lossless `v1alpha1` <-> `v1beta1` conversion.
