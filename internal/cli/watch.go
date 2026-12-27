@@ -318,6 +318,7 @@ func renderDashboard(cr *rolloutv1alpha1.CanaryRollout, events []dashboardEvent,
 	fmt.Fprintf(&b, "Rollout:        %s\n", cr.Name)
 	fmt.Fprintf(&b, "Namespace:      %s\n", cr.Namespace)
 	fmt.Fprintf(&b, "Target:         Deployment/%s\n", cr.Spec.TargetRef.Name)
+	fmt.Fprintf(&b, "Strategy:       %s\n", strategyName(cr))
 	fmt.Fprintf(&b, "Stable Image:   %s\n", emptyFallback(cr.Status.StableImage, "<pending>"))
 	fmt.Fprintf(&b, "Canary Image:   %s\n", cr.Spec.CanaryImage)
 
@@ -352,6 +353,11 @@ func renderDashboard(cr *rolloutv1alpha1.CanaryRollout, events []dashboardEvent,
 	}
 	if cr.Status.WaitingForApproval {
 		fmt.Fprintf(&b, "Manual Gate:    %s\n", s.paint(ansiYellow, fmt.Sprintf("Waiting for approval (run: kubectl rolloutguard promote %s)", cr.Name)))
+	}
+	if cr.Spec.BlueGreen != nil {
+		active, preview := blueGreenServiceNames(cr)
+		fmt.Fprintf(&b, "Blue-Green:     %s | live: %s\n", s.paint(ansiCyan, blueGreenStateLabel(cr, now)), blueGreenLiveRevision(cr))
+		fmt.Fprintf(&b, "Services:       active=%s preview=%s\n", active, preview)
 	}
 
 	failureLimit, inconclusiveLimit := analysisLimits(cr)

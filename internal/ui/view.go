@@ -28,7 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	rolloutv1beta1 "github.com/Kayd-06/rolloutguard/api/v1beta1"
+	"github.com/Kayd-06/rolloutguard/internal/traffic"
 )
 
 // baselineReplicasAnnotation mirrors controller.BaselineReplicasAnnotation. It is duplicated
@@ -125,9 +127,26 @@ type StatisticalView struct {
 	CanarySamples   int32  `json:"canarySamples"`
 }
 
+// BlueGreenView describes the Blue-Green strategy and observed state of a rollout.
+type BlueGreenView struct {
+	State            string     `json:"state,omitempty"`
+	StateLabel       string     `json:"stateLabel,omitempty"`
+	ActiveService    string     `json:"activeService,omitempty"`
+	PreviewService   string     `json:"previewService,omitempty"`
+	ActiveSelector   string     `json:"activeSelector,omitempty"`
+	PreviewSelector  string     `json:"previewSelector,omitempty"`
+	PreviewReady     bool       `json:"previewReady"`
+	AutoPromotion    bool       `json:"autoPromotion"`
+	CutoverAt        *time.Time `json:"cutoverAt,omitempty"`
+	ScaleDownAt      *time.Time `json:"scaleDownAt,omitempty"`
+	ScaleDownSeconds int32      `json:"scaleDownSeconds"`
+}
+
 // RolloutView is the compact structured view of one CanaryRollout.
 type RolloutView struct {
 	Namespace               string           `json:"namespace"`
+	Strategy                string           `json:"strategy"`
+	BlueGreen               *BlueGreenView   `json:"blueGreen,omitempty"`
 	Name                    string           `json:"name"`
 	Phase                   string           `json:"phase"`
 	TargetDeployment        string           `json:"targetDeployment"`
@@ -185,6 +204,7 @@ func (s *Server) buildRolloutView(ctx context.Context, ro *rolloutv1beta1.Canary
 		Namespace:           ro.Namespace,
 		Name:                ro.Name,
 		Phase:               string(ro.Status.Phase),
+		Strategy:            "Canary",
 		TargetDeployment:    ro.Spec.TargetRef.Name,
 		StableImage:         ro.Status.StableImage,
 		CanaryImage:         ro.Spec.CanaryImage,
@@ -247,6 +267,37 @@ func (s *Server) buildRolloutView(ctx context.Context, ro *rolloutv1beta1.Canary
 			}
 			v.Traffic.MirrorPercent = &pct
 		}
+	}
+
+	if bg := ro.Spec.BlueGreen; bg != nil {
+		v.Strategy = "BlueGreen"
+		active, preview := traffic.ResolveServiceNames(alphaView(ro))
+		if bg.ActiveService != "" {
+			active = bg.ActiveService
+		}
+		if bg.PreviewService != "" {
+			preview = bg.PreviewService
+		}
+		delay := int32(30)
+		if bg.ScaleDownDelaySeconds != nil {
+			delay = *bg.ScaleDownDelaySeconds
+		}
+		bv := &BlueGreenView{
+			ActiveService:    active,
+			PreviewService:   preview,
+			AutoPromotion:    bg.AutoPromotionEnabled,
+			ScaleDownSeconds: delay,
+		}
+		if st := ro.Status.BlueGreen; st != nil {
+			bv.State = string(st.State)
+			bv.StateLabel = blueGreenStateLabel(st.State)
+			bv.ActiveSelector = st.ActiveSelector
+			bv.PreviewSelector = st.PreviewSelector
+			bv.PreviewReady = st.PreviewReady
+			bv.CutoverAt = timePtr(st.CutoverAt)
+			bv.ScaleDownAt = timePtr(st.ScaleDownAt)
+		}
+		v.BlueGreen = bv
 	}
 
 	v.Replicas.Stable = s.deploymentReplicas(ctx, ro.Namespace, ro.Spec.TargetRef.Name)
@@ -392,4 +443,43 @@ func equalFold(a, b string) bool {
 		}
 	}
 	return true
+}
+
+func blueGreenStateLabel(state rolloutv1beta1.BlueGreenState) string {
+	switch state {
+	case rolloutv1beta1.BlueGreenPreviewProvisioning:
+		return "Preview Provisioning"
+	case rolloutv1beta1.BlueGreenPreviewReady:
+		return "Preview Ready"
+	case rolloutv1beta1.BlueGreenPrePromotionAnalysis:
+		return "Pre-Promotion Analysis"
+	case rolloutv1beta1.BlueGreenWaitingApproval:
+		return "Waiting Approval"
+	case rolloutv1beta1.BlueGreenAutoPromotionDelay:
+		return "Auto-Promotion Delay"
+	case rolloutv1beta1.BlueGreenScaleDownDelay:
+		return "Cutover (Scale-Down Delay)"
+	case rolloutv1beta1.BlueGreenFinalizing:
+		return "Finalizing"
+	case rolloutv1beta1.BlueGreenCompleted:
+		return "Completed"
+	case rolloutv1beta1.BlueGreenRolledBack:
+		return "Rolled Back"
+	default:
+		return string(state)
+	}
+}
+
+// alphaView adapts a v1beta1 rollout for helpers defined on the identical v1alpha1 schema.
+func alphaView(ro *rolloutv1beta1.CanaryRollout) *rolloutv1alpha1.CanaryRollout {
+	out := &rolloutv1alpha1.CanaryRollout{}
+	out.Name, out.Namespace = ro.Name, ro.Namespace
+	out.Spec.TargetRef.Name = ro.Spec.TargetRef.Name
+	if tr := ro.Spec.TrafficRouting; tr != nil {
+		out.Spec.TrafficRouting = &rolloutv1alpha1.TrafficRoutingSpec{
+			StableServiceName: tr.StableServiceName,
+			CanaryServiceName: tr.CanaryServiceName,
+		}
+	}
+	return out
 }

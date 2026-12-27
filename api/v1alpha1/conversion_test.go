@@ -386,3 +386,79 @@ func TestHubAndSpokeInterfaces(t *testing.T) {
 		}
 	}
 }
+
+func blueGreenCanaryRollout() *CanaryRollout {
+	cut := metav1.NewTime(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
+	down := metav1.NewTime(time.Date(2026, 12, 2, 9, 0, 30, 0, time.UTC))
+	return &CanaryRollout{
+		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "CanaryRollout"},
+		ObjectMeta: metav1.ObjectMeta{Name: "bg", Namespace: "shop"},
+		Spec: CanaryRolloutSpec{
+			TargetRef:   TargetDeploymentRef{Name: "bg"},
+			CanaryImage: "bg:v2",
+			TrafficRouting: &TrafficRoutingSpec{
+				HTTPRouteRef:      &HTTPRouteRef{Name: "bg-route"},
+				StableServiceName: "bg",
+				CanaryServiceName: "bg-preview",
+			},
+			BlueGreen: &BlueGreenSpec{
+				ActiveService:         "bg",
+				PreviewService:        "bg-preview",
+				AutoPromotionEnabled:  true,
+				AutoPromotionSeconds:  ptrTo(int32(15)),
+				ScaleDownDelaySeconds: ptrTo(int32(45)),
+				PrePromotionAnalysis: &AnalysisSpec{
+					Templates:    []MetricTemplateRef{{Name: "smoke"}},
+					FailureLimit: 2,
+				},
+				PostPromotionAnalysis: &AnalysisSpec{
+					Templates:         []MetricTemplateRef{{Name: "error-rate"}},
+					FailureLimit:      1,
+					InconclusiveLimit: 3,
+				},
+			},
+		},
+		Status: CanaryRolloutStatus{
+			Phase: PhaseAnalyzing,
+			BlueGreen: &BlueGreenStatus{
+				State:             BlueGreenScaleDownDelay,
+				ActiveService:     "bg",
+				PreviewService:    "bg-preview",
+				ActiveSelector:    "green",
+				PreviewSelector:   "green",
+				PreviewReady:      true,
+				PreviewReadyAt:    &cut,
+				PromotionApproved: true,
+				CutoverAt:         &cut,
+				ScaleDownAt:       &down,
+			},
+		},
+	}
+}
+
+func TestBlueGreenConversionRoundTrip(t *testing.T) {
+	src := blueGreenCanaryRollout()
+	before := snapshot(t, src)
+	hub := &rolloutv1beta1.CanaryRollout{}
+	if err := src.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo: %v", err)
+	}
+	assertSameFields(t, src, hub)
+	if hub.Spec.BlueGreen == nil || hub.Spec.BlueGreen.PreviewService != "bg-preview" ||
+		hub.Status.BlueGreen == nil || hub.Status.BlueGreen.State != rolloutv1beta1.BlueGreenScaleDownDelay {
+		t.Fatalf("hub lost blue-green fields: spec=%+v status=%+v", hub.Spec.BlueGreen, hub.Status.BlueGreen)
+	}
+	back := &CanaryRollout{}
+	if err := back.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom: %v", err)
+	}
+	assertSameFields(t, src, back)
+	if got := snapshot(t, src); got != before {
+		t.Fatal("source mutated by conversion")
+	}
+	hub.Spec.BlueGreen.PreviewService = "changed"
+	hub.Status.BlueGreen.ActiveSelector = "blue"
+	if got := snapshot(t, src); got != before {
+		t.Fatal("mutating converted hub changed the source object")
+	}
+}

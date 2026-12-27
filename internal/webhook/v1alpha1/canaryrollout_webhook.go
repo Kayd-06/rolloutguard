@@ -84,6 +84,7 @@ func (d *CanaryRolloutCustomDefaulter) Default(_ context.Context, obj *rolloutv1
 			}
 		}
 	}
+	defaultBlueGreen(obj)
 	for i := 0; i < len(obj.Spec.Steps)-1; i++ {
 		if obj.Spec.Steps[i].Pause == nil && !obj.Spec.Steps[i].ManualGate {
 			obj.Spec.Steps[i].Pause = &metav1.Duration{Duration: defaultStepPauseDuration}
@@ -141,8 +142,13 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 	mirrorEnabled := hasMirror && obj.Spec.TrafficRouting.Mirror.Enabled
 
 	stepsPath := specPath.Child("steps")
-	if len(obj.Spec.Steps) == 0 {
-		allErrs = append(allErrs, field.Required(stepsPath, "at least one canary step is required"))
+	if obj.Spec.BlueGreen != nil {
+		if len(obj.Spec.Steps) > 0 {
+			allErrs = append(allErrs, field.Forbidden(stepsPath, "spec.blueGreen and spec.steps are mutually exclusive"))
+		}
+		allErrs = append(allErrs, validateBlueGreen(obj.Spec.BlueGreen, specPath.Child("blueGreen"))...)
+	} else if len(obj.Spec.Steps) == 0 {
+		allErrs = append(allErrs, field.Required(stepsPath, "at least one canary step is required unless spec.blueGreen is set"))
 	} else {
 		var prevWeight int32
 		for i, step := range obj.Spec.Steps {
@@ -351,4 +357,55 @@ func httpRouteKey(r *rolloutv1alpha1.CanaryRollout) string {
 		ns = r.Namespace
 	}
 	return ns + "/" + r.Spec.TrafficRouting.HTTPRouteRef.Name
+}
+
+const defaultScaleDownDelaySeconds = int32(30)
+
+// defaultBlueGreen applies Blue-Green defaults that mirror the CRD schema defaults.
+func defaultBlueGreen(obj *rolloutv1alpha1.CanaryRollout) {
+	bg := obj.Spec.BlueGreen
+	if bg == nil {
+		return
+	}
+	if bg.ScaleDownDelaySeconds == nil {
+		delay := defaultScaleDownDelaySeconds
+		bg.ScaleDownDelaySeconds = &delay
+	}
+	for _, a := range []*rolloutv1alpha1.AnalysisSpec{bg.PrePromotionAnalysis, bg.PostPromotionAnalysis} {
+		if a != nil && len(a.Templates) > 0 && a.FailureLimit <= 0 {
+			a.FailureLimit = defaultAnalysisFailureLimit
+		}
+	}
+}
+
+func validateBlueGreen(bg *rolloutv1alpha1.BlueGreenSpec, bgPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if bg.AutoPromotionSeconds != nil {
+		if *bg.AutoPromotionSeconds < 0 {
+			errs = append(errs, field.Invalid(bgPath.Child("autoPromotionSeconds"), *bg.AutoPromotionSeconds,
+				"autoPromotionSeconds must be >= 0"))
+		} else if *bg.AutoPromotionSeconds > 0 && !bg.AutoPromotionEnabled {
+			errs = append(errs, field.Invalid(bgPath.Child("autoPromotionSeconds"), *bg.AutoPromotionSeconds,
+				"autoPromotionSeconds requires autoPromotionEnabled to be true"))
+		}
+	}
+	if bg.ScaleDownDelaySeconds != nil && *bg.ScaleDownDelaySeconds < 0 {
+		errs = append(errs, field.Invalid(bgPath.Child("scaleDownDelaySeconds"), *bg.ScaleDownDelaySeconds,
+			"scaleDownDelaySeconds must be >= 0"))
+	}
+	for name, a := range map[string]*rolloutv1alpha1.AnalysisSpec{
+		"prePromotionAnalysis":  bg.PrePromotionAnalysis,
+		"postPromotionAnalysis": bg.PostPromotionAnalysis,
+	} {
+		if a == nil {
+			continue
+		}
+		if a.FailureLimit < 0 {
+			errs = append(errs, field.Invalid(bgPath.Child(name, "failureLimit"), a.FailureLimit, "failureLimit must be >= 1"))
+		}
+		if a.InconclusiveLimit < 0 {
+			errs = append(errs, field.Invalid(bgPath.Child(name, "inconclusiveLimit"), a.InconclusiveLimit, "inconclusiveLimit must be >= 0"))
+		}
+	}
+	return errs
 }

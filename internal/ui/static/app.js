@@ -61,6 +61,7 @@
     if (r.paused) { wrap.appendChild(el("span", "tag tag-amber", "Paused")); }
     if (r.waitingForApproval) { wrap.appendChild(el("span", "tag tag-amber", "Approval")); }
     if (r.abort) { wrap.appendChild(el("span", "tag tag-crimson", "Abort")); }
+    if (r.strategy === "BlueGreen") { wrap.appendChild(el("span", "tag tag-cyan", "Blue-Green")); }
     return wrap;
   }
 
@@ -181,6 +182,7 @@
 
       var steps = (r.steps || []).length;
       var stepText = steps ? Math.min(r.currentStepIndex + 1, steps) + "/" + steps : "-";
+      if (r.strategy === "BlueGreen") { stepText = (r.blueGreen && r.blueGreen.stateLabel) || "Blue-Green"; }
       if (r.phase === "Succeeded" && steps) { stepText = steps + "/" + steps; }
       tr.appendChild(el("td", "step-cell ta-r", stepText));
 
@@ -355,6 +357,8 @@
         canaryTag: imageRepo(r.canaryImage),
         paused: !!r.paused,
         phase: r.phase,
+        blueGreen: r.strategy === "BlueGreen",
+        previewReady: !!(r.blueGreen && r.blueGreen.previewReady),
       },
       particles: [],
       raf: 0,
@@ -545,6 +549,15 @@
     if (m.mirror) {
       drawLane(ctx, g, "mirror", "rgba(56, 214, 240, 0.55)", true, 1.4);
     }
+    if (m.blueGreen && m.previewReady && m.weight < 100 && m.phase !== "Degraded") {
+      drawLane(ctx, g, "canary", "rgba(47, 214, 138, 0.55)", true, 1.4);
+      ctx.save();
+      ctx.font = "10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillStyle = "#6fe3ad";
+      ctx.textAlign = "left";
+      ctx.fillText("preview lane (test traffic only)", g.split.x + 10, h * 0.40);
+      ctx.restore();
+    }
 
     // Static particles for reduced motion.
     var particles = flow.particles;
@@ -577,9 +590,15 @@
 
     // Nodes.
     drawNode(ctx, g.src.x, g.src.y, 92, 40, m.gateway ? "GATEWAY" : "SERVICE", m.gateway ? "HTTPRoute" : "replica ratio", "#b4bec8", false);
-    drawNode(ctx, g.split.x, g.split.y, 64, 30, "SPLIT", m.weight + "% canary", "#38d6f0", true);
-    drawNode(ctx, g.stable.x, g.stable.y, 118, 42, "STABLE", (m.stableTag || "stable") + "  \u00b7  " + stableShare + "%", "#4c8dff", stableShare > 0);
-    drawNode(ctx, g.canary.x, g.canary.y, 118, 42, "CANARY", (m.canaryTag || "canary") + "  \u00b7  " + m.weight + "%", "#f2a33a", m.weight > 0);
+    if (m.blueGreen) {
+      drawNode(ctx, g.split.x, g.split.y, 64, 30, "ACTIVE", m.weight >= 100 ? "green" : "blue", "#38d6f0", true);
+      drawNode(ctx, g.stable.x, g.stable.y, 118, 42, "BLUE", (m.stableTag || "blue") + "  ·  " + stableShare + "%", "#4c8dff", stableShare > 0);
+      drawNode(ctx, g.canary.x, g.canary.y, 118, 42, "GREEN", (m.canaryTag || "green") + "  ·  " + m.weight + "%", "#2fd68a", m.weight > 0 || m.previewReady);
+    } else {
+      drawNode(ctx, g.split.x, g.split.y, 64, 30, "SPLIT", m.weight + "% canary", "#38d6f0", true);
+      drawNode(ctx, g.stable.x, g.stable.y, 118, 42, "STABLE", (m.stableTag || "stable") + "  \u00b7  " + stableShare + "%", "#4c8dff", stableShare > 0);
+      drawNode(ctx, g.canary.x, g.canary.y, 118, 42, "CANARY", (m.canaryTag || "canary") + "  \u00b7  " + m.weight + "%", "#f2a33a", m.weight > 0);
+    }
 
     // Header route pill.
     if (m.header) {
@@ -635,12 +654,15 @@
     wrap.appendChild(canvas);
     panel.appendChild(wrap);
     var legend = el("div", "flow-legend");
-    legend.appendChild(el("span", "badge phase-Progressing", "stable " + (100 - clampWeight(r.currentWeight)) + "%"));
-    var cb = el("span", "badge", "canary " + clampWeight(r.currentWeight) + "%");
+    var bg = r.strategy === "BlueGreen";
+    legend.appendChild(el("span", "badge phase-Progressing", (bg ? "blue " : "stable ") + (100 - clampWeight(r.currentWeight)) + "%"));
+    var cb = el("span", "badge", (bg ? "green " : "canary ") + clampWeight(r.currentWeight) + "%");
     cb.style.color = "#f7bb62";
     cb.style.borderColor = "rgba(242, 163, 58, 0.4)";
     legend.appendChild(cb);
     if (t.headerRouting) { legend.appendChild(el("span", "tag", "header route " + t.headerName + "=" + t.headerValue)); }
+    if (bg && r.blueGreen) { legend.appendChild(el("span", "tag tag-cyan", "blue-green · " + (r.blueGreen.stateLabel || "pending"))); }
+    if (bg && r.blueGreen && r.blueGreen.previewReady && clampWeight(r.currentWeight) < 100) { legend.appendChild(el("span", "tag", "preview lane")); }
     if (t.mirror) { legend.appendChild(el("span", "tag tag-cyan", "mirror " + (t.mirrorPercent === undefined || t.mirrorPercent === null ? 100 : t.mirrorPercent) + "%")); }
     panel.appendChild(legend);
     return { panel: panel, canvas: canvas };
@@ -650,6 +672,7 @@
 
   function renderSteps(r) {
     var steps = r.steps || [];
+    if (r.strategy === "BlueGreen") { return renderBlueGreen(r); }
     var s = section("Canary steps", steps.length ? "step " + Math.min(r.currentStepIndex + 1, steps.length) + " of " + steps.length : "");
     if (!steps.length) {
       s.body.appendChild(el("p", "muted", "No steps defined."));
@@ -694,6 +717,30 @@
     requestAnimationFrame(function () {
       fills.forEach(function (f) { f.style.width = ""; });
     });
+    return s.panel;
+  }
+
+  function renderBlueGreen(r) {
+    var b = r.blueGreen || {};
+    var s = section("Blue-Green strategy", b.stateLabel || "pending");
+    var wrap = el("div", "badges");
+    wrap.appendChild(rbadge("state", b.stateLabel || "pending", true));
+    var green = b.activeSelector === "green" && r.phase !== "Degraded";
+    wrap.appendChild(rbadge("active revision", green ? "green (new)" : "blue (previous)", true));
+    wrap.appendChild(rbadge("preview ready", b.previewReady ? "yes" : "no", !!b.previewReady));
+    wrap.appendChild(rbadge("active svc", b.activeService || "-", true));
+    wrap.appendChild(rbadge("preview svc", b.previewService || "-", true));
+    wrap.appendChild(rbadge("promotion", b.autoPromotion ? "automatic" : "manual", true));
+    wrap.appendChild(rbadge("scale-down delay", (b.scaleDownSeconds === undefined ? 30 : b.scaleDownSeconds) + "s", true));
+    if (b.cutoverAt) { wrap.appendChild(rbadge("cutover at", fmtTime(b.cutoverAt), true)); }
+    if (b.scaleDownAt && b.state === "ScaleDownDelay") {
+      var left = Math.max(0, Math.round((new Date(b.scaleDownAt).getTime() - Date.now()) / 1000));
+      wrap.appendChild(rbadge("scale-down in", left + "s", true));
+    }
+    s.body.appendChild(wrap);
+    if (r.waitingForApproval) {
+      s.body.appendChild(el("p", "muted", "Waiting for manual promotion: kubectl rolloutguard promote " + r.name));
+    }
     return s.panel;
   }
 
@@ -976,6 +1023,7 @@
     head.appendChild(title);
     head.appendChild(commandChips(r));
     var dl = el("dl", "meta-grid");
+    metaItem(dl, "Strategy", r.strategy === "BlueGreen" ? "Blue-Green" : "Canary", true);
     metaItem(dl, "Target Deployment", r.targetDeployment, true);
     metaItem(dl, "Canary image", r.canaryImage, true);
     metaItem(dl, "Stable image", r.stableImage, true);

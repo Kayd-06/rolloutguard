@@ -43,6 +43,16 @@ rules:
       - list
       - watch
   - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
       - gateway.networking.k8s.io
     resources:
       - httproutes

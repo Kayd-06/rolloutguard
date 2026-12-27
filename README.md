@@ -317,6 +317,26 @@ REVISION   OUTCOME      IMAGE TRANSITION                            DURATION   F
 2          RolledBack   ghcr.io/org/sample-api:v2 -> ...:v3-bad     41s        2026-12-21T09:14:41Z   AnalysisFailed
 ```
 
+#### Blue-Green Deployment Strategy (`spec.blueGreen`)
+
+Set `spec.blueGreen` instead of `spec.steps` to use the Blue-Green strategy. The two are mutually exclusive, and `spec.steps` stays required for canary rollouts, so existing canary manifests behave exactly as before. Both rules are enforced by CRD CEL validation and by the admission webhook.
+
+With Blue-Green, the new (green) revision runs as the preview Deployment (`<rollout>-canary`) at full baseline capacity while 100% of live traffic stays on the active (blue) revision. Operators can test green through the preview Service (`blueGreen.previewService`, defaulting to the canary Service) or through `trafficRouting.headerRouting`. With a Gateway API `HTTPRoute`, cutover is a single update that moves the route from 100/0 to 0/100. Without an `HTTPRoute`, RolloutGuard switches the selector of the active Service (`blueGreen.activeService`) between the revisions; this requires the stable Pods to carry the label `rollout.kayd.dev/role: stable`.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `activeService` | `trafficRouting.stableServiceName` or `targetRef.name` | Service that receives live traffic. |
+| `previewService` | `trafficRouting.canaryServiceName` or `<rollout>-canary` | Service used to test the preview revision before cutover. |
+| `autoPromotionEnabled` | `false` | When `false`, the rollout waits for `kubectl rolloutguard promote <name>` (or annotation `rollout.kayd.dev/promote: step\|full`) once the preview is ready and pre-promotion analysis passes. |
+| `autoPromotionSeconds` | `0` | Delay before automatic cutover. Only valid when `autoPromotionEnabled: true`. |
+| `scaleDownDelaySeconds` | `30` | Keeps the previous active revision warm after cutover so rollback is instant. |
+| `prePromotionAnalysis` | none | `AnalysisSpec` (`templates`, `failureLimit`, `inconclusiveLimit`) run against the preview before cutover. Failure rolls back without ever sending live traffic to green. |
+| `postPromotionAnalysis` | none | `AnalysisSpec` run during the scale-down delay after cutover. Failure switches traffic back to the warm previous revision and marks the rollout `Degraded`. |
+
+`status.blueGreen` reports `state` (`PreviewProvisioning`, `PreviewReady`, `PrePromotionAnalysis`, `WaitingApproval`, `AutoPromotionDelay`, `ScaleDownDelay`, `Finalizing`, `Completed`, `RolledBack`), the resolved Services, `previewReady`, `activeSelector` (`blue` or `green`), `cutoverAt`, and `scaleDownAt`. After the delay, RolloutGuard updates the target Deployment to the new image, waits for it to become available, returns live traffic to the active Service, scales the preview down, records revision history, and marks the rollout `Succeeded`. `spec.abort` at any point returns traffic to blue. See [`examples/blue-green-rollout.yaml`](examples/blue-green-rollout.yaml).
+
+`kubectl rolloutguard list` shows a `STRATEGY` column (`Canary` or `BlueGreen`) and, for Blue-Green rollouts, the Blue-Green state in the `STEP` column. `status` and `watch` print the strategy, Blue-Green state (including the scale-down countdown), which revision is live, and the active/preview Services. The embedded live Web UI shows a Blue-Green badge, a Blue-Green strategy card, and labels the traffic-flow visualizer BLUE/GREEN with a dashed preview lane while live traffic is still on blue.
+
 ### 3. Control Rollouts with `kubectl rolloutguard`
 
 ```bash
