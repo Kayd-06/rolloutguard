@@ -462,3 +462,70 @@ func TestBlueGreenConversionRoundTrip(t *testing.T) {
 		t.Fatal("mutating converted hub changed the source object")
 	}
 }
+
+func TestWeightedScoringConversionRoundTrip(t *testing.T) {
+	pass, marginal, weight := int32(85), int32(65), int32(4)
+	evaluated := metav1.NewTime(time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC))
+	scoring := &ScoringSpec{PassScore: &pass, MarginalScore: &marginal, InconclusivePolicy: InconclusivePolicyCountAsZero}
+	src := &CanaryRollout{
+		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "CanaryRollout"},
+		ObjectMeta: metav1.ObjectMeta{Name: "scored", Namespace: "shop"},
+		Spec: CanaryRolloutSpec{
+			TargetRef:   TargetDeploymentRef{Name: "scored"},
+			CanaryImage: "app:v2",
+			Steps:       []CanaryStep{{SetWeight: 100}},
+			Analysis: &AnalysisSpec{
+				Templates: []MetricTemplateRef{
+					{Name: "latency", Weight: &weight},
+					{Name: "smoke", Critical: true},
+				},
+				Scoring: scoring,
+			},
+			BlueGreen: &BlueGreenSpec{
+				PrePromotionAnalysis:  &AnalysisSpec{Templates: []MetricTemplateRef{{Name: "smoke", Critical: true}}, Scoring: scoring},
+				PostPromotionAnalysis: &AnalysisSpec{Templates: []MetricTemplateRef{{Name: "latency", Weight: &weight}}, Scoring: scoring},
+			},
+		},
+		Status: CanaryRolloutStatus{
+			LastAnalysisScore: &AnalysisScoreStatus{
+				Score: "80", Verdict: ScoreVerdictMarginal, PassScore: 85, MarginalScore: 65, CriticalFailure: false,
+				EvaluatedAt: evaluated,
+				Metrics: []MetricScoreStatus{
+					{Name: "latency", Weight: 4, Outcome: "Pass", Contribution: 4, Message: "ok"},
+					{Name: "smoke", Weight: 1, Critical: true, Outcome: "Fail", Contribution: 0},
+				},
+			},
+		},
+	}
+	before := snapshot(t, src)
+	hub := &rolloutv1beta1.CanaryRollout{}
+	if err := src.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo: %v", err)
+	}
+	assertSameFields(t, src, hub)
+	if hub.Spec.Analysis == nil || hub.Spec.Analysis.Scoring == nil || *hub.Spec.Analysis.Scoring.PassScore != 85 ||
+		hub.Spec.Analysis.Templates[0].Weight == nil || *hub.Spec.Analysis.Templates[0].Weight != 4 ||
+		!hub.Spec.Analysis.Templates[1].Critical {
+		t.Fatalf("hub lost scoring spec fields: %+v", hub.Spec.Analysis)
+	}
+	if hub.Spec.BlueGreen.PostPromotionAnalysis.Scoring == nil ||
+		hub.Spec.BlueGreen.PrePromotionAnalysis.Scoring.InconclusivePolicy != rolloutv1beta1.InconclusivePolicyCountAsZero {
+		t.Fatalf("hub lost blue-green scoring: %+v", hub.Spec.BlueGreen)
+	}
+	if st := hub.Status.LastAnalysisScore; st == nil || st.Score != "80" || st.Verdict != rolloutv1beta1.ScoreVerdictMarginal || len(st.Metrics) != 2 || !st.Metrics[1].Critical {
+		t.Fatalf("hub lost lastAnalysisScore: %+v", st)
+	}
+	back := &CanaryRollout{}
+	if err := back.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom: %v", err)
+	}
+	assertSameFields(t, src, back)
+	if got := snapshot(t, src); got != before {
+		t.Fatal("source mutated by conversion")
+	}
+	hub.Status.LastAnalysisScore.Metrics[0].Name = "changed"
+	hub.Spec.Analysis.Scoring.InconclusivePolicy = rolloutv1beta1.InconclusivePolicyExclude
+	if got := snapshot(t, src); got != before {
+		t.Fatal("mutating converted hub changed the source object")
+	}
+}

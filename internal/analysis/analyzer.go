@@ -82,6 +82,9 @@ type Result struct {
 	// Statistical holds statistical canary analysis details when the evaluated MetricTemplate
 	// sets spec.statistical (nil otherwise).
 	Statistical *StatisticalResult
+	// Score holds the weighted multi-metric score when the evaluated analysis configuration
+	// sets scoring (nil otherwise).
+	Score *ScoreResult
 }
 
 // TemplateVars holds values substituted into MetricTemplate queries and URLs.
@@ -145,6 +148,10 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 		}
 		span.End()
 	}()
+
+	if rollout.Spec.Analysis.Scoring != nil {
+		return a.evaluateScored(ctx, rollout)
+	}
 
 	vars := BuildTemplateVars(rollout)
 	summaries := make([]string, 0, len(rollout.Spec.Analysis.Templates))

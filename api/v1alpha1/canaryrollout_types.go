@@ -164,6 +164,21 @@ type MetricTemplateRef struct {
 	// Namespace of the MetricTemplate resource. Defaults to the CanaryRollout namespace.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
+
+	// Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+	// Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+	// otherwise every metric must pass individually.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +kubebuilder:default=1
+	// +optional
+	Weight *int32 `json:"weight,omitempty"`
+
+	// Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+	// the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+	// Only used when the enclosing analysis configuration sets scoring.
+	// +optional
+	Critical bool `json:"critical,omitempty"`
 }
 
 // AnalysisSpec configures automated SLO evaluation during canary soak steps.
@@ -183,6 +198,121 @@ type AnalysisSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	InconclusiveLimit int32 `json:"inconclusiveLimit,omitempty"`
+
+	// Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+	// When omitted, every template must pass individually (the default, backward-compatible behavior).
+	// +optional
+	Scoring *ScoringSpec `json:"scoring,omitempty"`
+}
+
+// InconclusivePolicy controls how inconclusive metric results affect a weighted score.
+// +kubebuilder:validation:Enum=Exclude;CountAsZero
+type InconclusivePolicy string
+
+// Inconclusive policies for weighted scoring.
+const (
+	// InconclusivePolicyExclude omits inconclusive metrics from both the numerator and the
+	// denominator of the weighted score (default).
+	InconclusivePolicyExclude InconclusivePolicy = "Exclude"
+	// InconclusivePolicyCountAsZero keeps an inconclusive metric's weight in the denominator
+	// but adds nothing to the numerator, lowering the score.
+	InconclusivePolicyCountAsZero InconclusivePolicy = "CountAsZero"
+)
+
+// ScoringSpec configures Kayenta-style weighted multi-metric canary scoring.
+// Each metric contributes its weight when it passes and nothing when it fails; the score is
+// 100 * (sum of weights of passing metrics) / (sum of weights of scored metrics).
+// +kubebuilder:validation:XValidation:rule="!has(self.marginalScore) || !has(self.passScore) || self.marginalScore <= self.passScore",message="marginalScore must be <= passScore"
+type ScoringSpec struct {
+	// PassScore is the minimum weighted score (0-100) required to pass the analysis. Defaults to 80.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +kubebuilder:default=80
+	// +optional
+	PassScore *int32 `json:"passScore,omitempty"`
+
+	// MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+	// A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+	// failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+	// Must be <= passScore. Defaults to 60.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +kubebuilder:default=60
+	// +optional
+	MarginalScore *int32 `json:"marginalScore,omitempty"`
+
+	// InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+	// affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+	// their weight in the denominator with zero contribution. When every metric is inconclusive,
+	// the evaluation is inconclusive regardless of policy.
+	// +kubebuilder:default=Exclude
+	// +optional
+	InconclusivePolicy InconclusivePolicy `json:"inconclusivePolicy,omitempty"`
+}
+
+// ScoreVerdict is the aggregate verdict of a weighted multi-metric analysis evaluation.
+// +kubebuilder:validation:Enum=Pass;Marginal;Fail
+type ScoreVerdict string
+
+// Aggregate weighted scoring verdicts.
+const (
+	// ScoreVerdictPass means the weighted score is >= passScore and no critical metric failed.
+	ScoreVerdictPass ScoreVerdict = "Pass"
+	// ScoreVerdictMarginal means the weighted score is >= marginalScore but < passScore,
+	// or every metric was inconclusive.
+	ScoreVerdictMarginal ScoreVerdict = "Marginal"
+	// ScoreVerdictFail means the weighted score is < marginalScore or a critical metric failed.
+	ScoreVerdictFail ScoreVerdict = "Fail"
+)
+
+// MetricScoreStatus records one metric's contribution to a weighted analysis score.
+type MetricScoreStatus struct {
+	// Name is the MetricTemplate name.
+	Name string `json:"name"`
+
+	// Weight is the effective weight of the metric (default 1).
+	Weight int32 `json:"weight"`
+
+	// Critical is true when the metric is marked critical.
+	// +optional
+	Critical bool `json:"critical,omitempty"`
+
+	// Outcome is Pass, Fail, Inconclusive, or Pending.
+	Outcome string `json:"outcome"`
+
+	// Contribution is the number of weighted points (0..weight) this metric added to the score numerator.
+	Contribution int32 `json:"contribution"`
+
+	// Message is the metric evaluation message.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// AnalysisScoreStatus records the most recent weighted multi-metric analysis score.
+type AnalysisScoreStatus struct {
+	// Score is the weighted score (0-100), formatted as a decimal string with up to two decimals.
+	Score string `json:"score"`
+
+	// Verdict is Pass, Marginal, or Fail.
+	Verdict ScoreVerdict `json:"verdict"`
+
+	// PassScore is the effective pass threshold used for this evaluation.
+	PassScore int32 `json:"passScore"`
+
+	// MarginalScore is the effective marginal threshold used for this evaluation.
+	MarginalScore int32 `json:"marginalScore"`
+
+	// CriticalFailure is true when a critical metric failed and forced the verdict to Fail.
+	// +optional
+	CriticalFailure bool `json:"criticalFailure,omitempty"`
+
+	// EvaluatedAt is the time of the evaluation.
+	// +optional
+	EvaluatedAt metav1.Time `json:"evaluatedAt,omitempty"`
+
+	// Metrics lists each metric's weight, outcome, and contribution, in spec order.
+	// +optional
+	Metrics []MetricScoreStatus `json:"metrics,omitempty"`
 }
 
 // NotificationEvent is a rollout lifecycle event that can be delivered to a notification webhook.
@@ -396,6 +526,11 @@ type CanaryRolloutStatus struct {
 	// of a MetricTemplate with spec.statistical set. It is cleared when a new rollout cycle starts.
 	// +optional
 	LastStatisticalAnalysis *StatisticalAnalysisResult `json:"lastStatisticalAnalysis,omitempty"`
+
+	// LastAnalysisScore records the weighted multi-metric score of the most recent analysis evaluation
+	// when the evaluated analysis configuration sets scoring. It is cleared when a new rollout cycle starts.
+	// +optional
+	LastAnalysisScore *AnalysisScoreStatus `json:"lastAnalysisScore,omitempty"`
 
 	// WaitingForApproval is true when the rollout is held at a step's manual approval gate
 	// awaiting `kubectl rolloutguard promote`.

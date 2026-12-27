@@ -19,6 +19,9 @@ package controller
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
 	"github.com/Kayd-06/rolloutguard/internal/analysis"
 )
@@ -57,4 +60,50 @@ func statisticalStatus(s *analysis.StatisticalResult) *rolloutv1alpha1.Statistic
 		BaselineSamples: int32(s.BaselineSamples),
 		CanarySamples:   int32(s.CanarySamples),
 	}
+}
+
+// scoreStatus converts a weighted multi-metric score into the API status representation.
+func scoreStatus(s *analysis.ScoreResult, at metav1.Time) *rolloutv1alpha1.AnalysisScoreStatus {
+	if s == nil {
+		return nil
+	}
+	out := &rolloutv1alpha1.AnalysisScoreStatus{
+		Score:           analysis.FormatScore(s.Score),
+		Verdict:         s.Verdict,
+		PassScore:       s.PassScore,
+		MarginalScore:   s.MarginalScore,
+		CriticalFailure: s.CriticalFailure,
+		EvaluatedAt:     at,
+		Metrics:         make([]rolloutv1alpha1.MetricScoreStatus, 0, len(s.Metrics)),
+	}
+	for _, m := range s.Metrics {
+		out.Metrics = append(out.Metrics, rolloutv1alpha1.MetricScoreStatus{
+			Name:         m.Name,
+			Weight:       m.Weight,
+			Critical:     m.Critical,
+			Outcome:      m.Outcome,
+			Contribution: m.Contribution,
+			Message:      m.Message,
+		})
+	}
+	return out
+}
+
+// recordAnalysisScore stores the weighted score of an evaluation in status and emits a
+// Kubernetes event describing the aggregate verdict. Evaluations without scoring clear any
+// previously recorded score.
+func (r *CanaryRolloutReconciler) recordAnalysisScore(rollout *rolloutv1alpha1.CanaryRollout, result AnalysisResult) {
+	if result.Pending {
+		return
+	}
+	rollout.Status.LastAnalysisScore = scoreStatus(result.Score, metav1.NewTime(r.now()))
+	s := result.Score
+	if s == nil {
+		return
+	}
+	eventType := corev1.EventTypeNormal
+	if s.Verdict != rolloutv1alpha1.ScoreVerdictPass {
+		eventType = corev1.EventTypeWarning
+	}
+	r.recordEvent(rollout, eventType, "AnalysisScore"+string(s.Verdict), s.Summary())
 }

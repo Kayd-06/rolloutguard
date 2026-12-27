@@ -374,6 +374,21 @@ func renderDashboard(cr *rolloutv1alpha1.CanaryRollout, events []dashboardEvent,
 	if st := cr.Status.LastStatisticalAnalysis; st != nil {
 		fmt.Fprintf(&b, "Statistical:    %s\n", formatStatisticalStatus(st))
 	}
+	if st := cr.Status.LastAnalysisScore; st != nil {
+		score := formatScoreSummary(st)
+		switch st.Verdict {
+		case rolloutv1alpha1.ScoreVerdictPass:
+			score = s.paint(ansiGreen, score)
+		case rolloutv1alpha1.ScoreVerdictMarginal:
+			score = s.paint(ansiYellow, score)
+		case rolloutv1alpha1.ScoreVerdictFail:
+			score = s.paint(ansiRed, score)
+		}
+		fmt.Fprintf(&b, "Canary Score:   %s\n", score)
+		for _, m := range st.Metrics {
+			fmt.Fprintf(&b, "  - %s\n", formatScoreMetric(m))
+		}
+	}
 
 	fmt.Fprintf(&b, "\n%s\n", s.paint(ansiBold, "Recent Events"))
 	switch {

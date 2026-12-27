@@ -427,6 +427,12 @@ func formatRolloutStatus(w io.Writer, cr *rolloutv1alpha1.CanaryRollout, format 
 		if st := cr.Status.LastStatisticalAnalysis; st != nil {
 			_, _ = fmt.Fprintf(w, "Statistical:   %s\n", formatStatisticalStatus(st))
 		}
+		if st := cr.Status.LastAnalysisScore; st != nil {
+			_, _ = fmt.Fprintf(w, "Canary Score:  %s\n", formatScoreSummary(st))
+			for _, m := range st.Metrics {
+				_, _ = fmt.Fprintf(w, "  - %s\n", formatScoreMetric(m))
+			}
+		}
 		if len(cr.Status.Conditions) > 0 {
 			_, _ = fmt.Fprintln(w, "\nConditions:")
 			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)

@@ -142,32 +142,54 @@ type BlueGreenView struct {
 	ScaleDownSeconds int32      `json:"scaleDownSeconds"`
 }
 
+// MetricScoreView is one metric's contribution to a weighted analysis score.
+type MetricScoreView struct {
+	Name         string `json:"name"`
+	Weight       int32  `json:"weight"`
+	Critical     bool   `json:"critical,omitempty"`
+	Outcome      string `json:"outcome"`
+	Contribution int32  `json:"contribution"`
+	Message      string `json:"message,omitempty"`
+}
+
+// AnalysisScoreView mirrors status.lastAnalysisScore.
+type AnalysisScoreView struct {
+	Score           string            `json:"score"`
+	Verdict         string            `json:"verdict"`
+	PassScore       int32             `json:"passScore"`
+	MarginalScore   int32             `json:"marginalScore"`
+	CriticalFailure bool              `json:"criticalFailure,omitempty"`
+	EvaluatedAt     *time.Time        `json:"evaluatedAt,omitempty"`
+	Metrics         []MetricScoreView `json:"metrics"`
+}
+
 // RolloutView is the compact structured view of one CanaryRollout.
 type RolloutView struct {
-	Namespace               string           `json:"namespace"`
-	Strategy                string           `json:"strategy"`
-	BlueGreen               *BlueGreenView   `json:"blueGreen,omitempty"`
-	Name                    string           `json:"name"`
-	Phase                   string           `json:"phase"`
-	TargetDeployment        string           `json:"targetDeployment"`
-	StableImage             string           `json:"stableImage,omitempty"`
-	CanaryImage             string           `json:"canaryImage"`
-	Paused                  bool             `json:"paused"`
-	Abort                   bool             `json:"abort"`
-	WaitingForApproval      bool             `json:"waitingForApproval"`
-	CurrentStepIndex        int32            `json:"currentStepIndex"`
-	CurrentWeight           int32            `json:"currentWeight"`
-	StepStartedAt           *time.Time       `json:"stepStartedAt,omitempty"`
-	FailedChecks            int32            `json:"failedChecks"`
-	InconclusiveChecks      int32            `json:"inconclusiveChecks"`
-	LastAnalysisMessage     string           `json:"lastAnalysisMessage,omitempty"`
-	Steps                   []StepView       `json:"steps"`
-	Traffic                 TrafficView      `json:"traffic"`
-	Replicas                ReplicasView     `json:"replicas"`
-	LastStatisticalAnalysis *StatisticalView `json:"lastStatisticalAnalysis,omitempty"`
-	Conditions              []ConditionView  `json:"conditions"`
-	History                 []HistoryView    `json:"history"`
-	CreatedAt               time.Time        `json:"createdAt"`
+	Namespace               string             `json:"namespace"`
+	Strategy                string             `json:"strategy"`
+	BlueGreen               *BlueGreenView     `json:"blueGreen,omitempty"`
+	Name                    string             `json:"name"`
+	Phase                   string             `json:"phase"`
+	TargetDeployment        string             `json:"targetDeployment"`
+	StableImage             string             `json:"stableImage,omitempty"`
+	CanaryImage             string             `json:"canaryImage"`
+	Paused                  bool               `json:"paused"`
+	Abort                   bool               `json:"abort"`
+	WaitingForApproval      bool               `json:"waitingForApproval"`
+	CurrentStepIndex        int32              `json:"currentStepIndex"`
+	CurrentWeight           int32              `json:"currentWeight"`
+	StepStartedAt           *time.Time         `json:"stepStartedAt,omitempty"`
+	FailedChecks            int32              `json:"failedChecks"`
+	InconclusiveChecks      int32              `json:"inconclusiveChecks"`
+	LastAnalysisMessage     string             `json:"lastAnalysisMessage,omitempty"`
+	Steps                   []StepView         `json:"steps"`
+	Traffic                 TrafficView        `json:"traffic"`
+	Replicas                ReplicasView       `json:"replicas"`
+	LastStatisticalAnalysis *StatisticalView   `json:"lastStatisticalAnalysis,omitempty"`
+	LastAnalysisScore       *AnalysisScoreView `json:"lastAnalysisScore,omitempty"`
+	Conditions              []ConditionView    `json:"conditions"`
+	History                 []HistoryView      `json:"history"`
+	CreatedAt               time.Time          `json:"createdAt"`
 }
 
 func timePtr(t *metav1.Time) *time.Time {
@@ -320,6 +342,32 @@ func (s *Server) buildRolloutView(ctx context.Context, ro *rolloutv1beta1.Canary
 			BaselineSamples: st.BaselineSamples,
 			CanarySamples:   st.CanarySamples,
 		}
+	}
+
+	if st := ro.Status.LastAnalysisScore; st != nil {
+		sv := &AnalysisScoreView{
+			Score:           st.Score,
+			Verdict:         string(st.Verdict),
+			PassScore:       st.PassScore,
+			MarginalScore:   st.MarginalScore,
+			CriticalFailure: st.CriticalFailure,
+			Metrics:         make([]MetricScoreView, 0, len(st.Metrics)),
+		}
+		if !st.EvaluatedAt.IsZero() {
+			t := st.EvaluatedAt.UTC()
+			sv.EvaluatedAt = &t
+		}
+		for _, m := range st.Metrics {
+			sv.Metrics = append(sv.Metrics, MetricScoreView{
+				Name:         m.Name,
+				Weight:       m.Weight,
+				Critical:     m.Critical,
+				Outcome:      m.Outcome,
+				Contribution: m.Contribution,
+				Message:      m.Message,
+			})
+		}
+		v.LastAnalysisScore = sv
 	}
 
 	conds := append([]metav1.Condition(nil), ro.Status.Conditions...)

@@ -83,6 +83,24 @@ var (
 		[]string{"provider"},
 	)
 
+	// AnalysisScore reports the most recent weighted multi-metric analysis score (0-100) of a CanaryRollout.
+	AnalysisScore = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "rolloutguard_analysis_score",
+			Help: "Most recent weighted multi-metric analysis score (0-100) of a CanaryRollout.",
+		},
+		[]string{"namespace", "rollout"},
+	)
+
+	// AnalysisScoreVerdictsTotal counts weighted multi-metric evaluations by aggregate verdict.
+	AnalysisScoreVerdictsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "rolloutguard_analysis_score_verdicts_total",
+			Help: "Total number of weighted multi-metric analysis evaluations by verdict (Pass, Marginal, or Fail).",
+		},
+		[]string{"namespace", "rollout", "verdict"},
+	)
+
 	// WebhookDeliveriesTotal counts notification webhook deliveries by lifecycle event and result.
 	WebhookDeliveriesTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -101,6 +119,8 @@ func init() {
 		AnalysisEvaluationsTotal,
 		AnalysisDurationSeconds,
 		WebhookDeliveriesTotal,
+		AnalysisScore,
+		AnalysisScoreVerdictsTotal,
 	)
 }
 
@@ -147,4 +167,10 @@ const (
 // RecordWebhookDelivery increments the webhook delivery counter for an event and result ("success" or "error").
 func RecordWebhookDelivery(event, result string) {
 	WebhookDeliveriesTotal.WithLabelValues(event, result).Inc()
+}
+
+// RecordAnalysisScore records the latest weighted analysis score and increments the verdict counter.
+func RecordAnalysisScore(namespace, rollout string, score float64, verdict string) {
+	AnalysisScore.WithLabelValues(namespace, rollout).Set(score)
+	AnalysisScoreVerdictsTotal.WithLabelValues(namespace, rollout, verdict).Inc()
 }
