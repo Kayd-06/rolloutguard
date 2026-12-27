@@ -96,10 +96,87 @@ type SuccessConditionSpec struct {
 	MaxRatio *string `json:"maxRatio,omitempty"`
 }
 
+// StatisticalMethod selects the hypothesis test used by statistical canary analysis.
+// +kubebuilder:validation:Enum=mannWhitneyU;welchT
+type StatisticalMethod string
+
+// Supported statistical methods.
+const (
+	// StatisticalMethodMannWhitneyU is the rank-based Mann-Whitney U test (effect size: Cliff's delta).
+	StatisticalMethodMannWhitneyU StatisticalMethod = "mannWhitneyU"
+	// StatisticalMethodWelchT is Welch's unequal-variance t-test (effect size: Cohen's d).
+	StatisticalMethodWelchT StatisticalMethod = "welchT"
+)
+
+// StatisticalDirection describes which direction of change is treated as a regression.
+// +kubebuilder:validation:Enum=lowerIsBetter;higherIsBetter;twoSided
+type StatisticalDirection string
+
+// Supported statistical test directions.
+const (
+	// StatisticalDirectionLowerIsBetter flags the canary when it is significantly higher than the baseline (latency, error rate).
+	StatisticalDirectionLowerIsBetter StatisticalDirection = "lowerIsBetter"
+	// StatisticalDirectionHigherIsBetter flags the canary when it is significantly lower than the baseline (success rate, throughput).
+	StatisticalDirectionHigherIsBetter StatisticalDirection = "higherIsBetter"
+	// StatisticalDirectionTwoSided flags a significant shift in either direction.
+	StatisticalDirectionTwoSided StatisticalDirection = "twoSided"
+)
+
+// StatisticalConfig enables statistical canary analysis for a Prometheus MetricTemplate. Instead of
+// comparing single instant-query values against static thresholds, RolloutGuard fetches the distribution
+// of samples over RangeWindow with Prometheus query_range for Query (canary) and BaselineQuery (baseline)
+// and runs a hypothesis test. Requires provider=prometheus and prometheus.baselineQuery.
+// +kubebuilder:validation:XValidation:rule="!has(self.alpha) || (double(self.alpha) > 0.0 && double(self.alpha) <= 0.5)",message="alpha must be in (0, 0.5]"
+type StatisticalConfig struct {
+	// Method is the hypothesis test: mannWhitneyU (default) or welchT.
+	// +kubebuilder:default=mannWhitneyU
+	// +optional
+	Method StatisticalMethod `json:"method,omitempty"`
+
+	// Direction is lowerIsBetter (default), higherIsBetter, or twoSided.
+	// +kubebuilder:default=lowerIsBetter
+	// +optional
+	Direction StatisticalDirection `json:"direction,omitempty"`
+
+	// Alpha is the significance level as a decimal string in (0, 0.5]. Defaults to "0.05".
+	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?$`
+	// +kubebuilder:default="0.05"
+	// +optional
+	Alpha *string `json:"alpha,omitempty"`
+
+	// MinSamples is the minimum number of finite samples required in both the baseline and the canary
+	// distribution. Below this, the check is inconclusive. Defaults to 10.
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:default=10
+	// +optional
+	MinSamples int32 `json:"minSamples,omitempty"`
+
+	// MinEffectSize is the minimum absolute effect size (Cliff's delta for mannWhitneyU, Cohen's d for welchT)
+	// required, together with p < alpha, to declare a regression. This guards against statistically
+	// significant but practically irrelevant shifts. "0" (default) disables the guard.
+	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?$`
+	// +kubebuilder:default="0"
+	// +optional
+	MinEffectSize *string `json:"minEffectSize,omitempty"`
+
+	// RangeWindow is how far back query_range looks from the evaluation time. Defaults to "5m".
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
+	// +kubebuilder:default="5m"
+	// +optional
+	RangeWindow string `json:"rangeWindow,omitempty"`
+
+	// RangeStep is the query_range resolution step. Defaults to "15s".
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
+	// +kubebuilder:default="15s"
+	// +optional
+	RangeStep string `json:"rangeStep,omitempty"`
+}
+
 // MetricTemplateSpec defines a reusable SLO metric check template.
 // +kubebuilder:validation:XValidation:rule="self.provider != 'prometheus' || (has(self.prometheus) && has(self.prometheus.query) && size(self.prometheus.query) > 0)",message="prometheus.query is required when provider is prometheus"
 // +kubebuilder:validation:XValidation:rule="self.provider != 'http' || (has(self.http) && has(self.http.url) && size(self.http.url) > 0)",message="http.url is required when provider is http"
 // +kubebuilder:validation:XValidation:rule="self.provider != 'job' || (has(self.job) && has(self.job.image) && size(self.job.image) > 0)",message="job.image is required when provider is job"
+// +kubebuilder:validation:XValidation:rule="!has(self.statistical) || (self.provider == 'prometheus' && has(self.prometheus) && has(self.prometheus.baselineQuery) && size(self.prometheus.baselineQuery) > 0)",message="statistical requires provider prometheus with prometheus.baselineQuery set"
 type MetricTemplateSpec struct {
 	// Provider selects the metric evaluation backend ("prometheus", "http", or "job").
 	Provider MetricProvider `json:"provider"`
@@ -120,6 +197,11 @@ type MetricTemplateSpec struct {
 	// SuccessCondition defines numeric thresholds for evaluating metric values.
 	// +optional
 	SuccessCondition *SuccessConditionSpec `json:"successCondition,omitempty"`
+
+	// Statistical optionally enables statistical canary analysis (Mann-Whitney U or Welch's t-test) over
+	// Prometheus query_range distributions of the canary and baseline queries.
+	// +optional
+	Statistical *StatisticalConfig `json:"statistical,omitempty"`
 
 	// Interval specifies how frequently to evaluate this metric during analysis.
 	// +optional

@@ -1,0 +1,59 @@
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: latency-statistical
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc:9090
+    # Canary and baseline distributions are fetched with /api/v1/query_range.
+    query: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}"}[1m])))
+    baselineQuery: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="{{.Namespace}}",deployment="{{.TargetDeployment}}"}[1m])))
+  statistical:
+    method: mannWhitneyU        # mannWhitneyU (default) or welchT
+    direction: lowerIsBetter    # lowerIsBetter (default), higherIsBetter, or twoSided
+    alpha: "0.05"               # significance level in (0, 0.5]
+    minSamples: 10              # fewer finite samples in either group => inconclusive
+    minEffectSize: "0.2"        # require |Cliff's delta| >= 0.2 as well as p < alpha
+    rangeWindow: 5m
+    rangeStep: 15s
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: success-rate-statistical
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc:9090
+    query: sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}",status=~"2.."}[1m])) / sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}"}[1m]))
+    baselineQuery: sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.TargetDeployment}}",status=~"2.."}[1m])) / sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.TargetDeployment}}",status=~"2.."}[1m]))
+  statistical:
+    method: welchT
+    direction: higherIsBetter   # a significant drop in success rate is a regression
+    alpha: "0.01"
+    minSamples: 10
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: CanaryRollout
+metadata:
+  name: sample-api-statistical
+  namespace: default
+spec:
+  targetRef:
+    name: sample-api
+  canaryImage: ghcr.io/org/sample-api:v2.0.0
+  analysis:
+    templates:
+      - name: latency-statistical
+      - name: success-rate-statistical
+    failureLimit: 2
+    inconclusiveLimit: 5
+  steps:
+    - setWeight: 10
+      pause: 2m
+    - setWeight: 50
+      pause: 2m
+    - setWeight: 100

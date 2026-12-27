@@ -196,6 +196,67 @@ spec:
                 - http
                 - job
                 type: string
+              statistical:
+                description: |-
+                  Statistical optionally enables statistical canary analysis (Mann-Whitney U or Welch's t-test) over
+                  Prometheus query_range distributions of the canary and baseline queries.
+                properties:
+                  alpha:
+                    default: "0.05"
+                    description: Alpha is the significance level as a decimal string
+                      in (0, 0.5]. Defaults to "0.05".
+                    pattern: ^[0-9]+(\.[0-9]+)?$
+                    type: string
+                  direction:
+                    default: lowerIsBetter
+                    description: Direction is lowerIsBetter (default), higherIsBetter,
+                      or twoSided.
+                    enum:
+                    - lowerIsBetter
+                    - higherIsBetter
+                    - twoSided
+                    type: string
+                  method:
+                    default: mannWhitneyU
+                    description: 'Method is the hypothesis test: mannWhitneyU (default)
+                      or welchT.'
+                    enum:
+                    - mannWhitneyU
+                    - welchT
+                    type: string
+                  minEffectSize:
+                    default: "0"
+                    description: |-
+                      MinEffectSize is the minimum absolute effect size (Cliff's delta for mannWhitneyU, Cohen's d for welchT)
+                      required, together with p < alpha, to declare a regression. This guards against statistically
+                      significant but practically irrelevant shifts. "0" (default) disables the guard.
+                    pattern: ^[0-9]+(\.[0-9]+)?$
+                    type: string
+                  minSamples:
+                    default: 10
+                    description: |-
+                      MinSamples is the minimum number of finite samples required in both the baseline and the canary
+                      distribution. Below this, the check is inconclusive. Defaults to 10.
+                    format: int32
+                    minimum: 2
+                    type: integer
+                  rangeStep:
+                    default: 15s
+                    description: RangeStep is the query_range resolution step. Defaults
+                      to "15s".
+                    pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                    type: string
+                  rangeWindow:
+                    default: 5m
+                    description: RangeWindow is how far back query_range looks from
+                      the evaluation time. Defaults to "5m".
+                    pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: alpha must be in (0, 0.5]
+                  rule: '!has(self.alpha) || (double(self.alpha) > 0.0 && double(self.alpha)
+                    <= 0.5)'
               successCondition:
                 description: SuccessCondition defines numeric thresholds for evaluating
                   metric values.
@@ -236,6 +297,11 @@ spec:
             - message: job.image is required when provider is job
               rule: self.provider != 'job' || (has(self.job) && has(self.job.image)
                 && size(self.job.image) > 0)
+            - message: statistical requires provider prometheus with prometheus.baselineQuery
+                set
+              rule: '!has(self.statistical) || (self.provider == ''prometheus'' &&
+                has(self.prometheus) && has(self.prometheus.baselineQuery) && size(self.prometheus.baselineQuery)
+                > 0)'
         type: object
     served: true
     storage: false
@@ -420,6 +486,67 @@ spec:
                 - http
                 - job
                 type: string
+              statistical:
+                description: |-
+                  Statistical optionally enables statistical canary analysis (Mann-Whitney U or Welch's t-test) over
+                  Prometheus query_range distributions of the canary and baseline queries.
+                properties:
+                  alpha:
+                    default: "0.05"
+                    description: Alpha is the significance level as a decimal string
+                      in (0, 0.5]. Defaults to "0.05".
+                    pattern: ^[0-9]+(\.[0-9]+)?$
+                    type: string
+                  direction:
+                    default: lowerIsBetter
+                    description: Direction is lowerIsBetter (default), higherIsBetter,
+                      or twoSided.
+                    enum:
+                    - lowerIsBetter
+                    - higherIsBetter
+                    - twoSided
+                    type: string
+                  method:
+                    default: mannWhitneyU
+                    description: 'Method is the hypothesis test: mannWhitneyU (default)
+                      or welchT.'
+                    enum:
+                    - mannWhitneyU
+                    - welchT
+                    type: string
+                  minEffectSize:
+                    default: "0"
+                    description: |-
+                      MinEffectSize is the minimum absolute effect size (Cliff's delta for mannWhitneyU, Cohen's d for welchT)
+                      required, together with p < alpha, to declare a regression. This guards against statistically
+                      significant but practically irrelevant shifts. "0" (default) disables the guard.
+                    pattern: ^[0-9]+(\.[0-9]+)?$
+                    type: string
+                  minSamples:
+                    default: 10
+                    description: |-
+                      MinSamples is the minimum number of finite samples required in both the baseline and the canary
+                      distribution. Below this, the check is inconclusive. Defaults to 10.
+                    format: int32
+                    minimum: 2
+                    type: integer
+                  rangeStep:
+                    default: 15s
+                    description: RangeStep is the query_range resolution step. Defaults
+                      to "15s".
+                    pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                    type: string
+                  rangeWindow:
+                    default: 5m
+                    description: RangeWindow is how far back query_range looks from
+                      the evaluation time. Defaults to "5m".
+                    pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: alpha must be in (0, 0.5]
+                  rule: '!has(self.alpha) || (double(self.alpha) > 0.0 && double(self.alpha)
+                    <= 0.5)'
               successCondition:
                 description: SuccessCondition defines numeric thresholds for evaluating
                   metric values.
@@ -460,6 +587,11 @@ spec:
             - message: job.image is required when provider is job
               rule: self.provider != 'job' || (has(self.job) && has(self.job.image)
                 && size(self.job.image) > 0)
+            - message: statistical requires provider prometheus with prometheus.baselineQuery
+                set
+              rule: '!has(self.statistical) || (self.provider == ''prometheus'' &&
+                has(self.prometheus) && has(self.prometheus.baselineQuery) && size(self.prometheus.baselineQuery)
+                > 0)'
         type: object
     served: true
     storage: true

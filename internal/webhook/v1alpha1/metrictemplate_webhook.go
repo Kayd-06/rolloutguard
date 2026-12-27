@@ -240,10 +240,13 @@ func (v *MetricTemplateCustomValidator) validate(obj *rolloutv1alpha1.MetricTemp
 		}
 	}
 
-	if hasBaseline && !hasBaselineBound {
+	// Statistical analysis compares baseline and canary distributions, so it does not need maxDelta/maxRatio.
+	if hasBaseline && !hasBaselineBound && obj.Spec.Statistical == nil {
 		allErrs = append(allErrs, field.Required(specPath.Child("successCondition"),
 			"maxDelta or maxRatio is required when prometheus.baselineQuery is set"))
 	}
+
+	allErrs = append(allErrs, validateStatistical(obj, specPath.Child("statistical"))...)
 
 	if len(allErrs) == 0 {
 		return nil, nil
@@ -338,4 +341,59 @@ func parseFiniteFloat(raw string) (float64, error) {
 		return 0, fmt.Errorf("must be a finite number")
 	}
 	return v, nil
+}
+
+func validateStatistical(obj *rolloutv1alpha1.MetricTemplate, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	st := obj.Spec.Statistical
+	if st == nil {
+		return nil
+	}
+	if obj.Spec.Provider != rolloutv1alpha1.MetricProviderPrometheus || obj.Spec.Prometheus == nil ||
+		strings.TrimSpace(obj.Spec.Prometheus.BaselineQuery) == "" {
+		errs = append(errs, field.Forbidden(path, "statistical requires provider=prometheus with prometheus.baselineQuery set"))
+	}
+	switch st.Method {
+	case "", rolloutv1alpha1.StatisticalMethodMannWhitneyU, rolloutv1alpha1.StatisticalMethodWelchT:
+	default:
+		errs = append(errs, field.NotSupported(path.Child("method"), st.Method, []string{
+			string(rolloutv1alpha1.StatisticalMethodMannWhitneyU), string(rolloutv1alpha1.StatisticalMethodWelchT),
+		}))
+	}
+	switch st.Direction {
+	case "", rolloutv1alpha1.StatisticalDirectionLowerIsBetter, rolloutv1alpha1.StatisticalDirectionHigherIsBetter,
+		rolloutv1alpha1.StatisticalDirectionTwoSided:
+	default:
+		errs = append(errs, field.NotSupported(path.Child("direction"), st.Direction, []string{
+			string(rolloutv1alpha1.StatisticalDirectionLowerIsBetter),
+			string(rolloutv1alpha1.StatisticalDirectionHigherIsBetter),
+			string(rolloutv1alpha1.StatisticalDirectionTwoSided),
+		}))
+	}
+	if st.Alpha != nil {
+		if v, err := parseFiniteFloat(*st.Alpha); err != nil {
+			errs = append(errs, field.Invalid(path.Child("alpha"), *st.Alpha, err.Error()))
+		} else if v <= 0 || v > 0.5 {
+			errs = append(errs, field.Invalid(path.Child("alpha"), *st.Alpha, "alpha must be in (0, 0.5]"))
+		}
+	}
+	if st.MinSamples != 0 && st.MinSamples < 2 {
+		errs = append(errs, field.Invalid(path.Child("minSamples"), st.MinSamples, "minSamples must be at least 2"))
+	}
+	if st.MinEffectSize != nil {
+		if v, err := parseFiniteFloat(*st.MinEffectSize); err != nil {
+			errs = append(errs, field.Invalid(path.Child("minEffectSize"), *st.MinEffectSize, err.Error()))
+		} else if v < 0 {
+			errs = append(errs, field.Invalid(path.Child("minEffectSize"), *st.MinEffectSize, "minEffectSize must be >= 0"))
+		}
+	}
+	for name, raw := range map[string]string{"rangeWindow": st.RangeWindow, "rangeStep": st.RangeStep} {
+		if raw == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(raw); err != nil || d <= 0 {
+			errs = append(errs, field.Invalid(path.Child(name), raw, "must be a positive Go duration such as 5m or 15s"))
+		}
+	}
+	return errs
 }

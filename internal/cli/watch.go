@@ -365,6 +365,9 @@ func renderDashboard(cr *rolloutv1alpha1.CanaryRollout, events []dashboardEvent,
 	}
 	fmt.Fprintf(&b, "Analysis:       Failed: %s | Inconclusive: %s\n", failed, inconclusive)
 	fmt.Fprintf(&b, "Last Analysis:  %s\n", emptyFallback(cr.Status.LastAnalysisMessage, "<none>"))
+	if st := cr.Status.LastStatisticalAnalysis; st != nil {
+		fmt.Fprintf(&b, "Statistical:    %s\n", formatStatisticalStatus(st))
+	}
 
 	fmt.Fprintf(&b, "\n%s\n", s.paint(ansiBold, "Recent Events"))
 	switch {

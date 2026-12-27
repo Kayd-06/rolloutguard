@@ -407,6 +407,9 @@ func formatRolloutStatus(w io.Writer, cr *rolloutv1alpha1.CanaryRollout, format 
 		if cr.Status.LastAnalysisMessage != "" {
 			_, _ = fmt.Fprintf(w, "Last Analysis: %s\n", cr.Status.LastAnalysisMessage)
 		}
+		if st := cr.Status.LastStatisticalAnalysis; st != nil {
+			_, _ = fmt.Fprintf(w, "Statistical:   %s\n", formatStatisticalStatus(st))
+		}
 		if len(cr.Status.Conditions) > 0 {
 			_, _ = fmt.Fprintln(w, "\nConditions:")
 			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -471,4 +474,21 @@ func rolloutSignature(cr *rolloutv1alpha1.CanaryRollout) string {
 		cr.Status.WaitingForApproval,
 		cr.Status.LastAnalysisMessage,
 	)
+}
+
+// formatStatisticalStatus renders statistical canary analysis details, for example
+// "latency (mannWhitneyU Fail): p=0.0012, effect=0.84, n=20/20".
+func formatStatisticalStatus(st *rolloutv1alpha1.StatisticalAnalysisResult) string {
+	prefix := st.Method
+	if st.Template != "" {
+		prefix = st.Template + " (" + st.Method
+		if st.Verdict != "" {
+			prefix += " " + st.Verdict
+		}
+		prefix += ")"
+	} else if st.Verdict != "" {
+		prefix += " " + st.Verdict
+	}
+	return fmt.Sprintf("%s: p=%s, effect=%s, n=%d/%d",
+		prefix, emptyFallback(st.PValue, "n/a"), emptyFallback(st.EffectSize, "n/a"), st.BaselineSamples, st.CanarySamples)
 }

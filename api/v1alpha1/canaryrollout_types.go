@@ -383,6 +383,11 @@ type CanaryRolloutStatus struct {
 	// +optional
 	LastAnalysisMessage string `json:"lastAnalysisMessage,omitempty"`
 
+	// LastStatisticalAnalysis records the statistical canary analysis details of the most recent evaluation
+	// of a MetricTemplate with spec.statistical set. It is cleared when a new rollout cycle starts.
+	// +optional
+	LastStatisticalAnalysis *StatisticalAnalysisResult `json:"lastStatisticalAnalysis,omitempty"`
+
 	// WaitingForApproval is true when the rollout is held at a step's manual approval gate
 	// awaiting `kubectl rolloutguard promote`.
 	// +optional
@@ -425,4 +430,40 @@ type CanaryRolloutList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []CanaryRollout `json:"items"`
+}
+
+// StatisticalAnalysisResult records the outcome of a statistical canary analysis evaluation.
+type StatisticalAnalysisResult struct {
+	// Template is the MetricTemplate that produced this result.
+	// +optional
+	Template string `json:"template,omitempty"`
+
+	// Method is the hypothesis test used (mannWhitneyU or welchT).
+	// +optional
+	Method string `json:"method,omitempty"`
+
+	// Direction is the tested direction (lowerIsBetter, higherIsBetter, or twoSided).
+	// +optional
+	Direction string `json:"direction,omitempty"`
+
+	// Verdict is Pass, Fail, or Inconclusive.
+	// +optional
+	Verdict string `json:"verdict,omitempty"`
+
+	// PValue is the p-value of the test, formatted as a decimal string.
+	// +optional
+	PValue string `json:"pValue,omitempty"`
+
+	// EffectSize is Cliff's delta (mannWhitneyU) or Cohen's d (welchT), formatted as a decimal string.
+	// Positive means the canary tends to be higher than the baseline.
+	// +optional
+	EffectSize string `json:"effectSize,omitempty"`
+
+	// BaselineSamples is the number of finite baseline samples compared.
+	// +optional
+	BaselineSamples int32 `json:"baselineSamples,omitempty"`
+
+	// CanarySamples is the number of finite canary samples compared.
+	// +optional
+	CanarySamples int32 `json:"canarySamples,omitempty"`
 }

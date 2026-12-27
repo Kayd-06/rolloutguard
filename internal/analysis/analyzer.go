@@ -79,6 +79,9 @@ type Result struct {
 	Message string
 	// JobName is the analysis Job evaluated by the job provider (empty for other providers).
 	JobName string
+	// Statistical holds statistical canary analysis details when the evaluated MetricTemplate
+	// sets spec.statistical (nil otherwise).
+	Statistical *StatisticalResult
 }
 
 // TemplateVars holds values substituted into MetricTemplate queries and URLs.
@@ -146,6 +149,7 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 	vars := BuildTemplateVars(rollout)
 	summaries := make([]string, 0, len(rollout.Spec.Analysis.Templates))
 	pending := make([]string, 0)
+	var statistical *StatisticalResult
 
 	for _, ref := range rollout.Spec.Analysis.Templates {
 		ns := ref.Namespace
@@ -168,21 +172,27 @@ func (a *TemplateAnalyzer) Evaluate(ctx context.Context, rollout *rolloutv1alpha
 				Passed:       false,
 				Inconclusive: res.Inconclusive,
 				Message:      fmt.Sprintf("template %s (%s): %s", tmpl.Name, tmpl.Spec.Provider, res.Message),
+				Statistical:  res.Statistical,
 			}, nil
+		}
+		if res.Statistical != nil {
+			statistical = res.Statistical
 		}
 		summaries = append(summaries, fmt.Sprintf("%s=%s", tmpl.Name, res.Message))
 	}
 
 	if len(pending) > 0 {
 		return Result{
-			Pending: true,
-			Message: strings.Join(pending, "; "),
+			Pending:     true,
+			Message:     strings.Join(pending, "; "),
+			Statistical: statistical,
 		}, nil
 	}
 
 	return Result{
-		Passed:  true,
-		Message: fmt.Sprintf("all %d templates passed (%s)", len(summaries), strings.Join(summaries, "; ")),
+		Passed:      true,
+		Message:     fmt.Sprintf("all %d templates passed (%s)", len(summaries), strings.Join(summaries, "; ")),
+		Statistical: statistical,
 	}, nil
 }
 
@@ -247,6 +257,9 @@ func (a *TemplateAnalyzer) evaluatePrometheus(
 ) (Result, string) {
 	if tmpl.Spec.Prometheus == nil {
 		return Result{Passed: false, Message: "prometheus provider spec is nil"}, "error"
+	}
+	if tmpl.Spec.Statistical != nil {
+		return a.evaluatePrometheusStatistical(ctx, tmpl, vars)
 	}
 
 	canaryVal, err := a.queryPrometheus(ctx, tmpl.Spec.Prometheus.Address, tmpl.Spec.Prometheus.Query, vars)

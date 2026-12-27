@@ -255,6 +255,63 @@ func TestCRDCELValidationWithoutWebhooks(t *testing.T) {
 			expectRejected(t, c.Create(ctx, mt), tc.want)
 		}
 	})
+
+	t.Run("MetricTemplate statistical validation and defaults", func(t *testing.T) {
+		statisticalCELTests(t, c, ctx, expectRejected)
+	})
+}
+
+func statisticalCELTests(t *testing.T, c client.Client, ctx context.Context, expectRejected func(t *testing.T, err error, want string)) {
+	t.Helper()
+	prom := func(baseline string) *rolloutv1alpha1.PrometheusProviderSpec {
+		return &rolloutv1alpha1.PrometheusProviderSpec{Address: "http://prom:9090", Query: "canary", BaselineQuery: baseline}
+	}
+	rejected := []struct {
+		name string
+		spec rolloutv1alpha1.MetricTemplateSpec
+		want string
+	}{
+		{"cel-stat-no-baseline", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom(""), Statistical: &rolloutv1alpha1.StatisticalConfig{}}, "statistical requires provider prometheus"},
+		{"cel-stat-http", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderHTTP,
+			HTTP: &rolloutv1alpha1.HTTPProviderSpec{URL: "http://svc"}, Statistical: &rolloutv1alpha1.StatisticalConfig{}}, "statistical requires provider prometheus"},
+		{"cel-stat-alpha-high", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom("stable"), Statistical: &rolloutv1alpha1.StatisticalConfig{Alpha: strPtrCEL("0.6")}}, "alpha must be in (0, 0.5]"},
+		{"cel-stat-alpha-zero", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom("stable"), Statistical: &rolloutv1alpha1.StatisticalConfig{Alpha: strPtrCEL("0")}}, "alpha must be in (0, 0.5]"},
+		{"cel-stat-minsamples", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom("stable"), Statistical: &rolloutv1alpha1.StatisticalConfig{MinSamples: 1}}, "minSamples"},
+		{"cel-stat-effect-negative", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom("stable"), Statistical: &rolloutv1alpha1.StatisticalConfig{MinEffectSize: strPtrCEL("-0.1")}}, "minEffectSize"},
+		{"cel-stat-bad-method", rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom("stable"), Statistical: &rolloutv1alpha1.StatisticalConfig{Method: "anova"}}, "method"},
+	}
+	for _, tc := range rejected {
+		mt := &rolloutv1alpha1.MetricTemplate{ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: "default"}, Spec: tc.spec}
+		expectRejected(t, c.Create(ctx, mt), tc.want)
+	}
+
+	valid := &rolloutv1alpha1.MetricTemplate{ObjectMeta: metav1.ObjectMeta{Name: "cel-stat-valid", Namespace: "default"},
+		Spec: rolloutv1alpha1.MetricTemplateSpec{Provider: rolloutv1alpha1.MetricProviderPrometheus,
+			Prometheus: prom("stable"), Statistical: &rolloutv1alpha1.StatisticalConfig{Alpha: strPtrCEL("0.05")}}}
+	if err := c.Create(ctx, valid); err != nil {
+		t.Fatalf("create valid statistical MetricTemplate: %v", err)
+	}
+	var got rolloutv1alpha1.MetricTemplate
+	if err := c.Get(ctx, client.ObjectKeyFromObject(valid), &got); err != nil {
+		t.Fatalf("get statistical MetricTemplate: %v", err)
+	}
+	st := got.Spec.Statistical
+	if st == nil || st.Method != rolloutv1alpha1.StatisticalMethodMannWhitneyU || st.Direction != rolloutv1alpha1.StatisticalDirectionLowerIsBetter ||
+		st.MinSamples != 10 || st.RangeWindow != "5m" || st.RangeStep != "15s" || st.MinEffectSize == nil || *st.MinEffectSize != "0" {
+		t.Fatalf("CRD defaults not applied to statistical config: %+v", st)
+	}
+
+	beta := &rolloutv1beta1.MetricTemplate{ObjectMeta: metav1.ObjectMeta{Name: "cel-stat-beta-no-baseline", Namespace: "default"},
+		Spec: rolloutv1beta1.MetricTemplateSpec{Provider: rolloutv1beta1.MetricProviderPrometheus,
+			Prometheus:  &rolloutv1beta1.PrometheusProviderSpec{Address: "http://prom:9090", Query: "canary"},
+			Statistical: &rolloutv1beta1.StatisticalConfig{}}}
+	expectRejected(t, c.Create(ctx, beta), "statistical requires provider prometheus")
 }
 
 func stripTypeMeta(t *testing.T, obj client.Object) map[string]any {
@@ -420,6 +477,10 @@ func TestMultiVersionRoundTripThroughAPIServer(t *testing.T) {
 				Address: "http://prom:9090", Query: "canary", BaselineQuery: "stable",
 			},
 			SuccessCondition: &rolloutv1alpha1.SuccessConditionSpec{MaxDelta: strPtrCEL("0.02"), MaxRatio: strPtrCEL("1.5")},
+			Statistical: &rolloutv1alpha1.StatisticalConfig{
+				Method: rolloutv1alpha1.StatisticalMethodWelchT, Direction: rolloutv1alpha1.StatisticalDirectionHigherIsBetter,
+				Alpha: strPtrCEL("0.01"), MinSamples: 15, MinEffectSize: strPtrCEL("0.2"), RangeWindow: "10m", RangeStep: "30s",
+			},
 		},
 	}
 	if err := c.Create(ctx, promAlpha); err != nil {

@@ -196,6 +196,7 @@ func (r *CanaryRolloutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rollout.Status.FailedChecks = 0
 		rollout.Status.InconclusiveChecks = 0
 		rollout.Status.LastAnalysisMessage = ""
+		rollout.Status.LastStatisticalAnalysis = nil
 		rollout.Status.StepStartedAt = nil
 		delete(rollout.Annotations, RolloutStartedAtAnnotation)
 		clearManualGate(&rollout, "NewRolloutStarted", "Starting new rollout cycle")
@@ -453,6 +454,7 @@ func (r *CanaryRolloutReconciler) reconcileInitializing(
 	rollout.Status.CurrentWeight = 0
 	rollout.Status.FailedChecks = 0
 	rollout.Status.InconclusiveChecks = 0
+	rollout.Status.LastStatisticalAnalysis = nil
 	rollout.Status.StepStartedAt = nil
 	clearManualGate(rollout, "Initialized", "Canary Deployment initialized")
 	rollout.Status.Phase = rolloutv1alpha1.PhaseProgressing
@@ -537,6 +539,7 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 	}
 
 	rollout.Status.LastAnalysisMessage = result.Message
+	rollout.Status.LastStatisticalAnalysis = statisticalStatus(result.Statistical)
 
 	// Asynchronous checks (Kubernetes Job analysis) still running: stay on this step and poll again
 	// after analysisInterval without counting a failure or an inconclusive check.
