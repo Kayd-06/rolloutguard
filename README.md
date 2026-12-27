@@ -62,7 +62,7 @@ helm upgrade --install rolloutguard deploy/helm/rolloutguard \
 Tagged releases (`v*`) publish the chart to GHCR as an OCI artifact with `.github/workflows/helm-chart.yml`. The chart version drops the leading `v` from the tag (`v1.0.0` becomes `1.0.0`), and the pushed digest is signed with keyless Cosign (GitHub OIDC).
 
 ```bash
-CHART_VERSION=1.0.0   # chart version without the leading "v"
+CHART_VERSION=1.1.0   # chart version without the leading "v"
 
 helm install rolloutguard oci://ghcr.io/kayd-06/charts/rolloutguard --version "${CHART_VERSION}" \
   --namespace rolloutguard-system \
@@ -348,7 +348,7 @@ kubectl rolloutguard status sample-api-rollout -w --dashboard           # same d
 Release archives are built by GoReleaser for `linux`, `darwin`, and `windows` on `amd64` and `arm64`:
 
 ```bash
-VERSION=1.0.0   # release version without the leading "v"
+VERSION=1.1.0   # release version without the leading "v"
 curl -sSfL -o rolloutguard.tar.gz   "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/rolloutguard_${VERSION}_linux_amd64.tar.gz"
 curl -sSfL -o checksums.txt   "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
@@ -383,7 +383,7 @@ kubectl -n rolloutguard-system port-forward svc/rolloutguard-ui 8090:8090
 # open http://localhost:8090
 ```
 
-The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`). The dashboard adds a live traffic-flow visualizer driven by the current canary weight, pointer-tracked 3D tilt on the KPI and analysis cards, scroll-reveal sections, keyboard shortcuts (`â`/`â` or `j`/`k` to move between rollouts, `/` to focus search, `Esc` to clear filters), and copy buttons for `kubectl rolloutguard promote`, `abort`, and `watch` commands. The statistical analysis card plots the p-value against `Î± = 0.05` on a log scale and shows an effect-size meter. Animations are disabled when the browser requests reduced motion.
+The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`). The dashboard adds a live traffic-flow visualizer driven by the current canary weight, pointer-tracked 3D tilt on the KPI and analysis cards, scroll-reveal sections, keyboard shortcuts (`↑`/`↓` or `j`/`k` to move between rollouts, `/` to focus search, `Esc` to clear filters), and copy buttons for `kubectl rolloutguard promote`, `abort`, and `watch` commands. The statistical analysis card plots the p-value against `α = 0.05` on a log scale and shows an effect-size meter. Animations are disabled when the browser requests reduced motion.
 
 | Endpoint | Description |
 | --- | --- |

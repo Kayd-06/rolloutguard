@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### Added
 - **Embedded Read-Only Live Web UI (#18):**
   - Added `internal/ui`, an embedded dashboard HTTP server (`go:embed static/*`) that implements `manager.Runnable` with graceful shutdown, `ReadHeaderTimeout`, and strict security headers. It is read-only (`GET`/`HEAD` only, `405` otherwise) and reads through the manager's cached client, so it needs no additional RBAC.
@@ -13,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - The dark-mode dashboard shows live connection status, filters and search, KPI counts, traffic split bars, canary step progression, traffic routing badges, a statistical canary analysis card, Conditions, and revision history. It uses vanilla JS and no external resources.
   - Added the manager flag `--ui-bind-address` (disabled by default; `0` also disables it) and Helm values `ui.enabled`, `ui.port`, and `ui.service.type`, which expose container port `ui` and a `<release>-rolloutguard-ui` Service.
   - Added unit tests (including SSE streaming under `-race`), an `envtest` integration test, and README documentation.
-  - Dashboard polish: industrial obsidian/graphite theme, a canvas live traffic-flow visualizer (perspective floor, particles split by the current canary weight, dashed mirror lane, header-route pill), pointer-tracked 3D tilt on KPI, traffic-flow, and statistical cards, a 3D-depth canary stepper, a sticky header that condenses on scroll, scroll-reveal detail cards and timeline items, keyboard shortcuts (`â`/`â` or `j`/`k`, `/`, `Esc`), copy-to-clipboard `kubectl rolloutguard` command chips with a toast, and p-value vs `Î±` and effect-size meters on the statistical analysis card. All animations respect `prefers-reduced-motion`.
+  - Dashboard polish: industrial obsidian/graphite theme, a canvas live traffic-flow visualizer (perspective floor, particles split by the current canary weight, dashed mirror lane, header-route pill), pointer-tracked 3D tilt on KPI, traffic-flow, and statistical cards, a 3D-depth canary stepper, a sticky header that condenses on scroll, scroll-reveal detail cards and timeline items, keyboard shortcuts (`↑`/`↓` or `j`/`k`, `/`, `Esc`), copy-to-clipboard `kubectl rolloutguard` command chips with a toast, and p-value vs `α` and effect-size meters on the statistical analysis card. All animations respect `prefers-reduced-motion`.
 
 - **Pure-Go Statistical Canary Analysis (#17):**
   - Added optional `spec.statistical` to `MetricTemplate` in `v1alpha1` and `v1beta1` (`method` `mannWhitneyU`|`welchT`, default `mannWhitneyU`; `direction` `lowerIsBetter`|`higherIsBetter`|`twoSided`, default `lowerIsBetter`; `alpha` default `"0.05"`; `minSamples` default `10`; `minEffectSize` default `"0"`; `rangeWindow` default `5m`; `rangeStep` default `15s`), with lossless `v1alpha1` <-> `v1beta1` conversion.
@@ -85,3 +87,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Admission Webhooks & Helm Chart (#3):** Defaulting and validating admission webhooks for `CanaryRollout` and `MetricTemplate` (including live API conflict detection on `Deployment` and `HTTPRoute` targets), TLS webhook `envtest` tests, HA leader election, least-privilege RBAC, and production Helm chart (`deploy/helm/rolloutguard/`) with `helm lint` CI validation.
 - **`kubectl-rolloutguard` CLI Plugin (#4):** Cobra-based `kubectl` plugin (`list`, `status --watch`, `pause`, `resume`, `promote [--full]`, `abort`, `version`), `rollout.kayd.dev/promote` controller annotation support, and end-to-end CLI + webhook `envtest` tests.
 - **Fault-Injectable Demo App, Live `kind` E2E & Benchmarks (#5):** Zero-dependency Go demo app (`examples/demo-app/`), live `kind` e2e test script and CI job proving progressive promotion and SLO-triggered automatic rollback, Go benchmarks, GHCR multi-arch image publishing workflow (`.github/workflows/images.yml`), and architecture/quickstart documentation.
+
+[Unreleased]: https://github.com/Kayd-06/rolloutguard/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Kayd-06/rolloutguard/compare/v1.0.0...v1.1.0
