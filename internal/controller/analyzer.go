@@ -41,3 +41,20 @@ func (NoopAnalyzer) Evaluate(_ context.Context, _ *rolloutv1alpha1.CanaryRollout
 		Message: "no analysis templates configured",
 	}, nil
 }
+
+// statisticalStatus converts statistical analysis details into the API status representation.
+func statisticalStatus(s *analysis.StatisticalResult) *rolloutv1alpha1.StatisticalAnalysisResult {
+	if s == nil {
+		return nil
+	}
+	return &rolloutv1alpha1.StatisticalAnalysisResult{
+		Template:        s.Template,
+		Method:          s.Method,
+		Direction:       s.Direction,
+		Verdict:         s.Verdict,
+		PValue:          analysis.FormatStat(s.PValue),
+		EffectSize:      analysis.FormatStat(s.EffectSize),
+		BaselineSamples: int32(s.BaselineSamples),
+		CanarySamples:   int32(s.CanarySamples),
+	}
+}

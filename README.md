@@ -227,6 +227,35 @@ While the canary weight is below `100`, RolloutGuard idempotently adds the mirro
 
 Job `args` and `env` values support the Go template variables `{{.Namespace}}`, `{{.Rollout}}`, `{{.CanaryService}}`, `{{.StableService}}`, `{{.CanaryImage}}`, and `{{.StepIndex}}`. Analysis Jobs are named deterministically, owned by the `CanaryRollout` (so they are garbage-collected with it), and labeled `rollout.kayd.dev/rollout`, `rollout.kayd.dev/template`, and `rollout.kayd.dev/step`.
 
+#### Statistical Canary Analysis (Mann-Whitney U & Welch's t-test)
+
+Static thresholds compare one instant-query value against a fixed number. Statistical canary analysis instead compares the *distribution* of recent samples from the canary and the stable baseline, and asks whether the difference is statistically significant and large enough to matter.
+
+Set `spec.statistical` on a `MetricTemplate` with `provider: prometheus` and `prometheus.baselineQuery`. RolloutGuard then calls Prometheus `/api/v1/query_range` for both queries over `rangeWindow` (default `5m`) at `rangeStep` (default `15s`), collects every finite sample across the returned series, and runs the configured test. See [`examples/statistical-canary.yaml`](examples/statistical-canary.yaml).
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `method` | `mannWhitneyU` | `mannWhitneyU` (rank-based, no normality assumption) or `welchT` (unequal-variance t-test). |
+| `direction` | `lowerIsBetter` | `lowerIsBetter` (latency, error rate: fail when the canary is significantly higher), `higherIsBetter` (success rate, throughput: fail when the canary is significantly lower), or `twoSided` (fail on a significant shift either way). |
+| `alpha` | `"0.05"` | Significance level in `(0, 0.5]`. |
+| `minSamples` | `10` | Minimum finite samples required in both groups (>= 2). Below this the check is inconclusive. |
+| `minEffectSize` | `"0"` | Minimum absolute effect size required in addition to `p < alpha`. `0` disables the guard. |
+| `rangeWindow` | `5m` | How far back `query_range` looks. |
+| `rangeStep` | `15s` | `query_range` resolution. |
+
+The tests are implemented in pure Go (`internal/analysis/stats`, standard library only):
+
+- **Mann-Whitney U** ranks the pooled samples with average ranks for ties, applies the tie correction to the variance and a continuity correction, and computes p-values from the normal approximation (`math.Erfc`). Its effect size is **Cliff's delta** in `[-1, 1]`, positive when the canary tends to be higher than the baseline.
+- **Welch's t-test** uses the unequal-variance t-statistic and Welch-Satterthwaite degrees of freedom, with Student-t p-values from the regularized incomplete beta function (continued fraction). Its effect size is **Cohen's d**; the relative mean shift `(mean(canary) - mean(baseline)) / |mean(baseline)|` is also computed. Two constant samples give `p = 1` when equal and `p = 0` when they differ in the tested direction.
+
+A check **fails** (counts toward `failureLimit`, which can trigger automatic rollback) only when `p < alpha`, `|effect size| >= minEffectSize` (when `minEffectSize > 0`), and the shift is in the degraded direction. Otherwise it passes, so an improvement never fails a one-sided test, and a tiny but statistically significant shift can be ignored with `minEffectSize`. Too few samples returns **inconclusive** and follows `analysis.inconclusiveLimit`.
+
+The latest statistical result is stored in `status.lastStatisticalAnalysis` (`template`, `method`, `direction`, `verdict`, `pValue`, `effectSize`, `baselineSamples`, `canarySamples`), and `kubectl rolloutguard status` prints it:
+
+```text
+Statistical:   latency-statistical (mannWhitneyU Fail): p=0.0012, effect=0.84, n=20/20
+```
+
 #### Signed Webhook Alerts & Rollout Revision History
 
 `spec.notifications.webhooks` sends rollout lifecycle events as HTTP POST requests with a JSON body:

@@ -98,7 +98,11 @@ func fullyPopulatedCanaryRollout() *CanaryRollout {
 			FailedChecks:        1,
 			InconclusiveChecks:  2,
 			LastAnalysisMessage: "error-rate passed",
-			WaitingForApproval:  true,
+			LastStatisticalAnalysis: &StatisticalAnalysisResult{
+				Template: "latency", Method: "mannWhitneyU", Direction: "lowerIsBetter", Verdict: "Fail",
+				PValue: "0.0012", EffectSize: "0.84", BaselineSamples: 20, CanarySamples: 20,
+			},
+			WaitingForApproval: true,
 			History: []RolloutHistoryEntry{
 				{
 					Revision: 1, Image: "checkout:v1", PreviousImage: "checkout:v0", Outcome: OutcomeCompleted,
@@ -147,6 +151,11 @@ func fullyPopulatedMetricTemplate() *MetricTemplate {
 			},
 			SuccessCondition: &SuccessConditionSpec{
 				MaxValue: ptrTo("0.05"), MinValue: ptrTo("0.9"), MaxDelta: ptrTo("0.02"), MaxRatio: ptrTo("1.25"),
+			},
+			Statistical: &StatisticalConfig{
+				Method: StatisticalMethodWelchT, Direction: StatisticalDirectionTwoSided,
+				Alpha: ptrTo("0.01"), MinSamples: 20, MinEffectSize: ptrTo("0.3"),
+				RangeWindow: "10m", RangeStep: "30s",
 			},
 			Interval:     &metav1.Duration{Duration: 15 * time.Second},
 			FailureLimit: 2,
