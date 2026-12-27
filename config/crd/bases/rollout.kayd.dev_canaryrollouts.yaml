@@ -77,6 +77,46 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  scoring:
+                    description: |-
+                      Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+                      When omitted, every template must pass individually (the default, backward-compatible behavior).
+                    properties:
+                      inconclusivePolicy:
+                        default: Exclude
+                        description: |-
+                          InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+                          affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+                          their weight in the denominator with zero contribution. When every metric is inconclusive,
+                          the evaluation is inconclusive regardless of policy.
+                        enum:
+                        - Exclude
+                        - CountAsZero
+                        type: string
+                      marginalScore:
+                        default: 60
+                        description: |-
+                          MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+                          A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+                          failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+                          Must be <= passScore. Defaults to 60.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                      passScore:
+                        default: 80
+                        description: PassScore is the minimum weighted score (0-100)
+                          required to pass the analysis. Defaults to 80.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                    type: object
+                    x-kubernetes-validations:
+                    - message: marginalScore must be <= passScore
+                      rule: '!has(self.marginalScore) || !has(self.passScore) || self.marginalScore
+                        <= self.passScore'
                   templates:
                     description: Templates lists the MetricTemplate resources evaluated
                       at each step.
@@ -84,6 +124,12 @@ spec:
                       description: MetricTemplateRef references a MetricTemplate used
                         as an SLO gate during analysis.
                       properties:
+                        critical:
+                          description: |-
+                            Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+                            the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+                            Only used when the enclosing analysis configuration sets scoring.
+                          type: boolean
                         name:
                           description: Name of the MetricTemplate resource.
                           minLength: 1
@@ -92,6 +138,16 @@ spec:
                           description: Namespace of the MetricTemplate resource. Defaults
                             to the CanaryRollout namespace.
                           type: string
+                        weight:
+                          default: 1
+                          description: |-
+                            Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+                            Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+                            otherwise every metric must pass individually.
+                          format: int32
+                          maximum: 100
+                          minimum: 1
+                          type: integer
                       required:
                       - name
                       type: object
@@ -143,6 +199,46 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      scoring:
+                        description: |-
+                          Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+                          When omitted, every template must pass individually (the default, backward-compatible behavior).
+                        properties:
+                          inconclusivePolicy:
+                            default: Exclude
+                            description: |-
+                              InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+                              affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+                              their weight in the denominator with zero contribution. When every metric is inconclusive,
+                              the evaluation is inconclusive regardless of policy.
+                            enum:
+                            - Exclude
+                            - CountAsZero
+                            type: string
+                          marginalScore:
+                            default: 60
+                            description: |-
+                              MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+                              A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+                              failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+                              Must be <= passScore. Defaults to 60.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                          passScore:
+                            default: 80
+                            description: PassScore is the minimum weighted score (0-100)
+                              required to pass the analysis. Defaults to 80.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                        type: object
+                        x-kubernetes-validations:
+                        - message: marginalScore must be <= passScore
+                          rule: '!has(self.marginalScore) || !has(self.passScore)
+                            || self.marginalScore <= self.passScore'
                       templates:
                         description: Templates lists the MetricTemplate resources
                           evaluated at each step.
@@ -150,6 +246,12 @@ spec:
                           description: MetricTemplateRef references a MetricTemplate
                             used as an SLO gate during analysis.
                           properties:
+                            critical:
+                              description: |-
+                                Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+                                the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+                                Only used when the enclosing analysis configuration sets scoring.
+                              type: boolean
                             name:
                               description: Name of the MetricTemplate resource.
                               minLength: 1
@@ -158,6 +260,16 @@ spec:
                               description: Namespace of the MetricTemplate resource.
                                 Defaults to the CanaryRollout namespace.
                               type: string
+                            weight:
+                              default: 1
+                              description: |-
+                                Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+                                Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+                                otherwise every metric must pass individually.
+                              format: int32
+                              maximum: 100
+                              minimum: 1
+                              type: integer
                           required:
                           - name
                           type: object
@@ -183,6 +295,46 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      scoring:
+                        description: |-
+                          Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+                          When omitted, every template must pass individually (the default, backward-compatible behavior).
+                        properties:
+                          inconclusivePolicy:
+                            default: Exclude
+                            description: |-
+                              InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+                              affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+                              their weight in the denominator with zero contribution. When every metric is inconclusive,
+                              the evaluation is inconclusive regardless of policy.
+                            enum:
+                            - Exclude
+                            - CountAsZero
+                            type: string
+                          marginalScore:
+                            default: 60
+                            description: |-
+                              MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+                              A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+                              failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+                              Must be <= passScore. Defaults to 60.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                          passScore:
+                            default: 80
+                            description: PassScore is the minimum weighted score (0-100)
+                              required to pass the analysis. Defaults to 80.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                        type: object
+                        x-kubernetes-validations:
+                        - message: marginalScore must be <= passScore
+                          rule: '!has(self.marginalScore) || !has(self.passScore)
+                            || self.marginalScore <= self.passScore'
                       templates:
                         description: Templates lists the MetricTemplate resources
                           evaluated at each step.
@@ -190,6 +342,12 @@ spec:
                           description: MetricTemplateRef references a MetricTemplate
                             used as an SLO gate during analysis.
                           properties:
+                            critical:
+                              description: |-
+                                Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+                                the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+                                Only used when the enclosing analysis configuration sets scoring.
+                              type: boolean
                             name:
                               description: Name of the MetricTemplate resource.
                               minLength: 1
@@ -198,6 +356,16 @@ spec:
                               description: Namespace of the MetricTemplate resource.
                                 Defaults to the CanaryRollout namespace.
                               type: string
+                            weight:
+                              default: 1
+                              description: |-
+                                Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+                                Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+                                otherwise every metric must pass individually.
+                              format: int32
+                              maximum: 100
+                              minimum: 1
+                              type: integer
                           required:
                           - name
                           type: object
@@ -669,6 +837,83 @@ spec:
                 description: LastAnalysisMessage records a human-readable summary
                   of the most recent SLO analysis evaluation.
                 type: string
+              lastAnalysisScore:
+                description: |-
+                  LastAnalysisScore records the weighted multi-metric score of the most recent analysis evaluation
+                  when the evaluated analysis configuration sets scoring. It is cleared when a new rollout cycle starts.
+                properties:
+                  criticalFailure:
+                    description: CriticalFailure is true when a critical metric failed
+                      and forced the verdict to Fail.
+                    type: boolean
+                  evaluatedAt:
+                    description: EvaluatedAt is the time of the evaluation.
+                    format: date-time
+                    type: string
+                  marginalScore:
+                    description: MarginalScore is the effective marginal threshold
+                      used for this evaluation.
+                    format: int32
+                    type: integer
+                  metrics:
+                    description: Metrics lists each metric's weight, outcome, and
+                      contribution, in spec order.
+                    items:
+                      description: MetricScoreStatus records one metric's contribution
+                        to a weighted analysis score.
+                      properties:
+                        contribution:
+                          description: Contribution is the number of weighted points
+                            (0..weight) this metric added to the score numerator.
+                          format: int32
+                          type: integer
+                        critical:
+                          description: Critical is true when the metric is marked
+                            critical.
+                          type: boolean
+                        message:
+                          description: Message is the metric evaluation message.
+                          type: string
+                        name:
+                          description: Name is the MetricTemplate name.
+                          type: string
+                        outcome:
+                          description: Outcome is Pass, Fail, Inconclusive, or Pending.
+                          type: string
+                        weight:
+                          description: Weight is the effective weight of the metric
+                            (default 1).
+                          format: int32
+                          type: integer
+                      required:
+                      - contribution
+                      - name
+                      - outcome
+                      - weight
+                      type: object
+                    type: array
+                  passScore:
+                    description: PassScore is the effective pass threshold used for
+                      this evaluation.
+                    format: int32
+                    type: integer
+                  score:
+                    description: Score is the weighted score (0-100), formatted as
+                      a decimal string with up to two decimals.
+                    type: string
+                  verdict:
+                    description: Verdict is Pass, Marginal, or Fail.
+                    enum:
+                    - Pass
+                    - Marginal
+                    - Fail
+                    type: string
+                required:
+                - marginalScore
+                - passScore
+                - score
+                - verdict
+                type: object
               lastStatisticalAnalysis:
                 description: |-
                   LastStatisticalAnalysis records the statistical canary analysis details of the most recent evaluation
@@ -805,6 +1050,46 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  scoring:
+                    description: |-
+                      Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+                      When omitted, every template must pass individually (the default, backward-compatible behavior).
+                    properties:
+                      inconclusivePolicy:
+                        default: Exclude
+                        description: |-
+                          InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+                          affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+                          their weight in the denominator with zero contribution. When every metric is inconclusive,
+                          the evaluation is inconclusive regardless of policy.
+                        enum:
+                        - Exclude
+                        - CountAsZero
+                        type: string
+                      marginalScore:
+                        default: 60
+                        description: |-
+                          MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+                          A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+                          failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+                          Must be <= passScore. Defaults to 60.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                      passScore:
+                        default: 80
+                        description: PassScore is the minimum weighted score (0-100)
+                          required to pass the analysis. Defaults to 80.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                    type: object
+                    x-kubernetes-validations:
+                    - message: marginalScore must be <= passScore
+                      rule: '!has(self.marginalScore) || !has(self.passScore) || self.marginalScore
+                        <= self.passScore'
                   templates:
                     description: Templates lists the MetricTemplate resources evaluated
                       at each step.
@@ -812,6 +1097,12 @@ spec:
                       description: MetricTemplateRef references a MetricTemplate used
                         as an SLO gate during analysis.
                       properties:
+                        critical:
+                          description: |-
+                            Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+                            the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+                            Only used when the enclosing analysis configuration sets scoring.
+                          type: boolean
                         name:
                           description: Name of the MetricTemplate resource.
                           minLength: 1
@@ -820,6 +1111,16 @@ spec:
                           description: Namespace of the MetricTemplate resource. Defaults
                             to the CanaryRollout namespace.
                           type: string
+                        weight:
+                          default: 1
+                          description: |-
+                            Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+                            Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+                            otherwise every metric must pass individually.
+                          format: int32
+                          maximum: 100
+                          minimum: 1
+                          type: integer
                       required:
                       - name
                       type: object
@@ -871,6 +1172,46 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      scoring:
+                        description: |-
+                          Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+                          When omitted, every template must pass individually (the default, backward-compatible behavior).
+                        properties:
+                          inconclusivePolicy:
+                            default: Exclude
+                            description: |-
+                              InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+                              affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+                              their weight in the denominator with zero contribution. When every metric is inconclusive,
+                              the evaluation is inconclusive regardless of policy.
+                            enum:
+                            - Exclude
+                            - CountAsZero
+                            type: string
+                          marginalScore:
+                            default: 60
+                            description: |-
+                              MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+                              A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+                              failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+                              Must be <= passScore. Defaults to 60.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                          passScore:
+                            default: 80
+                            description: PassScore is the minimum weighted score (0-100)
+                              required to pass the analysis. Defaults to 80.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                        type: object
+                        x-kubernetes-validations:
+                        - message: marginalScore must be <= passScore
+                          rule: '!has(self.marginalScore) || !has(self.passScore)
+                            || self.marginalScore <= self.passScore'
                       templates:
                         description: Templates lists the MetricTemplate resources
                           evaluated at each step.
@@ -878,6 +1219,12 @@ spec:
                           description: MetricTemplateRef references a MetricTemplate
                             used as an SLO gate during analysis.
                           properties:
+                            critical:
+                              description: |-
+                                Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+                                the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+                                Only used when the enclosing analysis configuration sets scoring.
+                              type: boolean
                             name:
                               description: Name of the MetricTemplate resource.
                               minLength: 1
@@ -886,6 +1233,16 @@ spec:
                               description: Namespace of the MetricTemplate resource.
                                 Defaults to the CanaryRollout namespace.
                               type: string
+                            weight:
+                              default: 1
+                              description: |-
+                                Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+                                Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+                                otherwise every metric must pass individually.
+                              format: int32
+                              maximum: 100
+                              minimum: 1
+                              type: integer
                           required:
                           - name
                           type: object
@@ -911,6 +1268,46 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      scoring:
+                        description: |-
+                          Scoring optionally enables Kayenta-style weighted multi-metric scoring across Templates.
+                          When omitted, every template must pass individually (the default, backward-compatible behavior).
+                        properties:
+                          inconclusivePolicy:
+                            default: Exclude
+                            description: |-
+                              InconclusivePolicy controls how inconclusive metrics (for example empty Prometheus vectors)
+                              affect the score: Exclude (default) removes them from the denominator, CountAsZero keeps
+                              their weight in the denominator with zero contribution. When every metric is inconclusive,
+                              the evaluation is inconclusive regardless of policy.
+                            enum:
+                            - Exclude
+                            - CountAsZero
+                            type: string
+                          marginalScore:
+                            default: 60
+                            description: |-
+                              MarginalScore is the minimum weighted score (0-100) treated as marginal instead of failed.
+                              A marginal verdict holds the current step and counts against inconclusiveLimit (or against
+                              failureLimit when inconclusiveLimit is unset), exactly like an inconclusive check.
+                              Must be <= passScore. Defaults to 60.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                          passScore:
+                            default: 80
+                            description: PassScore is the minimum weighted score (0-100)
+                              required to pass the analysis. Defaults to 80.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                        type: object
+                        x-kubernetes-validations:
+                        - message: marginalScore must be <= passScore
+                          rule: '!has(self.marginalScore) || !has(self.passScore)
+                            || self.marginalScore <= self.passScore'
                       templates:
                         description: Templates lists the MetricTemplate resources
                           evaluated at each step.
@@ -918,6 +1315,12 @@ spec:
                           description: MetricTemplateRef references a MetricTemplate
                             used as an SLO gate during analysis.
                           properties:
+                            critical:
+                              description: |-
+                                Critical marks this metric as critical for weighted scoring. When a critical metric fails,
+                                the aggregate verdict is Fail regardless of the weighted score (Kayenta critical-metric semantics).
+                                Only used when the enclosing analysis configuration sets scoring.
+                              type: boolean
                             name:
                               description: Name of the MetricTemplate resource.
                               minLength: 1
@@ -926,6 +1329,16 @@ spec:
                               description: Namespace of the MetricTemplate resource.
                                 Defaults to the CanaryRollout namespace.
                               type: string
+                            weight:
+                              default: 1
+                              description: |-
+                                Weight is the relative importance (1-100) of this metric in Kayenta-style weighted scoring.
+                                Defaults to 1. Only used when the enclosing analysis configuration sets scoring;
+                                otherwise every metric must pass individually.
+                              format: int32
+                              maximum: 100
+                              minimum: 1
+                              type: integer
                           required:
                           - name
                           type: object
@@ -1397,6 +1810,83 @@ spec:
                 description: LastAnalysisMessage records a human-readable summary
                   of the most recent SLO analysis evaluation.
                 type: string
+              lastAnalysisScore:
+                description: |-
+                  LastAnalysisScore records the weighted multi-metric score of the most recent analysis evaluation
+                  when the evaluated analysis configuration sets scoring. It is cleared when a new rollout cycle starts.
+                properties:
+                  criticalFailure:
+                    description: CriticalFailure is true when a critical metric failed
+                      and forced the verdict to Fail.
+                    type: boolean
+                  evaluatedAt:
+                    description: EvaluatedAt is the time of the evaluation.
+                    format: date-time
+                    type: string
+                  marginalScore:
+                    description: MarginalScore is the effective marginal threshold
+                      used for this evaluation.
+                    format: int32
+                    type: integer
+                  metrics:
+                    description: Metrics lists each metric's weight, outcome, and
+                      contribution, in spec order.
+                    items:
+                      description: MetricScoreStatus records one metric's contribution
+                        to a weighted analysis score.
+                      properties:
+                        contribution:
+                          description: Contribution is the number of weighted points
+                            (0..weight) this metric added to the score numerator.
+                          format: int32
+                          type: integer
+                        critical:
+                          description: Critical is true when the metric is marked
+                            critical.
+                          type: boolean
+                        message:
+                          description: Message is the metric evaluation message.
+                          type: string
+                        name:
+                          description: Name is the MetricTemplate name.
+                          type: string
+                        outcome:
+                          description: Outcome is Pass, Fail, Inconclusive, or Pending.
+                          type: string
+                        weight:
+                          description: Weight is the effective weight of the metric
+                            (default 1).
+                          format: int32
+                          type: integer
+                      required:
+                      - contribution
+                      - name
+                      - outcome
+                      - weight
+                      type: object
+                    type: array
+                  passScore:
+                    description: PassScore is the effective pass threshold used for
+                      this evaluation.
+                    format: int32
+                    type: integer
+                  score:
+                    description: Score is the weighted score (0-100), formatted as
+                      a decimal string with up to two decimals.
+                    type: string
+                  verdict:
+                    description: Verdict is Pass, Marginal, or Fail.
+                    enum:
+                    - Pass
+                    - Marginal
+                    - Fail
+                    type: string
+                required:
+                - marginalScore
+                - passScore
+                - score
+                - verdict
+                type: object
               lastStatisticalAnalysis:
                 description: |-
                   LastStatisticalAnalysis records the statistical canary analysis details of the most recent evaluation

@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Kayenta-style Weighted Multi-Metric Canary Scoring:**
+  - Added optional `scoring` (`passScore` default `80`, `marginalScore` default `60`, `inconclusivePolicy` `Exclude` or `CountAsZero`) to `AnalysisSpec`, plus optional per-template `weight` (1-100, default `1`) and `critical`, in `v1alpha1` and `v1beta1`. Without `scoring`, every metric must still pass individually.
+  - Added `status.lastAnalysisScore` (`score`, `verdict` `Pass`/`Marginal`/`Fail`, `passScore`, `marginalScore`, `criticalFailure`, `evaluatedAt`, per-metric breakdown), with lossless `v1alpha1` <-> `v1beta1` conversion.
+  - CEL rules enforce `marginalScore <= passScore` and the 0-100 / 1-100 bounds; the admission webhook also checks thresholds against their defaults, per-metric weights, and Blue-Green pre/post-promotion scoring.
+  - Added a pure-Go scoring engine (`internal/analysis/scoring.go`). `Pass` advances, `Marginal` holds the step and counts against `inconclusiveLimit` (or `failureLimit` when unset), and `Fail` or a critical metric failure counts against `failureLimit`. This applies to canary analysis and to Blue-Green pre-promotion and post-promotion analysis.
+  - Added `AnalysisScore<Verdict>` Events, `rollout.analysis.score` and `rollout.analysis.verdict` span attributes, and the `rolloutguard_analysis_score` and `rolloutguard_analysis_score_verdicts_total` metrics.
+  - `kubectl rolloutguard status` and `watch` show the aggregate score, verdict, and per-metric breakdown; the embedded Web UI adds a Canary Score card.
+  - Added `examples/weighted-scoring-canary.yaml`.
+- **`kubectl rolloutguard undo`:**
+  - Added `kubectl rolloutguard undo <name> [--to-revision N] [--dry-run]`, which restores the image of a previous revision from `status.history` by updating `spec.canaryImage`. By default it picks the most recent `Completed` revision with a different image, falling back to the latest entry's `previousImage`. It requires a terminal phase and clears `spec.paused` and `spec.abort`. The Web UI gains a copy-only `undo` command chip.
 - **Blue-Green Deployment Strategy:**
   - Added optional `spec.blueGreen` to `CanaryRollout` in `v1alpha1` and `v1beta1` (`activeService`, `previewService`, `autoPromotionEnabled` default `false`, `autoPromotionSeconds`, `scaleDownDelaySeconds` default `30`, `prePromotionAnalysis`, `postPromotionAnalysis`) and `status.blueGreen` (`state`, resolved Services, `activeSelector`, `previewSelector`, `previewReady`, `previewReadyAt`, `promotionApproved`, `cutoverAt`, `scaleDownAt`), with lossless `v1alpha1` <-> `v1beta1` conversion.
   - `spec.steps` is now optional in the schema but still required unless `spec.blueGreen` is set; CEL rules and the admission webhook reject `spec.blueGreen` combined with `spec.steps`, canary rollouts without steps, and `autoPromotionSeconds` without `autoPromotionEnabled`. Existing canary manifests are unchanged.

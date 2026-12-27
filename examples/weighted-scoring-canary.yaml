@@ -1,0 +1,82 @@
+# Kayenta-style weighted multi-metric canary scoring.
+#
+# Each metric contributes its weight when it passes and nothing when it fails:
+#   score = 100 * sum(weight of passing metrics) / sum(weight of scored metrics)
+# The aggregate verdict is Pass (score >= passScore), Marginal (score >= marginalScore),
+# or Fail (score < marginalScore). A failed metric marked critical forces Fail.
+# A Marginal verdict holds the current step and counts against analysis.inconclusiveLimit
+# (or against failureLimit when inconclusiveLimit is unset), like an inconclusive check.
+#
+# Weights: latency 4 + errors 4 + saturation 2 = 10.
+# If only saturation (weight 2) fails, the score is 80 -> Pass.
+# If only errors (weight 4) fails, the score is 60 -> Marginal (hold and re-evaluate).
+# If latency (critical) fails, the verdict is Fail regardless of the score.
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: scored-latency
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc:9090
+    query: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}"}[1m])))
+  successCondition:
+    maxValue: "0.5"
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: scored-error-rate
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc:9090
+    query: sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}",status=~"5.."}[1m])) / sum(rate(http_requests_total{namespace="{{.Namespace}}",deployment="{{.CanaryDeployment}}"}[1m]))
+  successCondition:
+    maxValue: "0.01"
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: MetricTemplate
+metadata:
+  name: scored-saturation
+  namespace: default
+spec:
+  provider: prometheus
+  prometheus:
+    address: http://prometheus.monitoring.svc:9090
+    query: avg(rate(container_cpu_usage_seconds_total{namespace="{{.Namespace}}",pod=~"{{.CanaryDeployment}}-.*"}[1m]))
+  successCondition:
+    maxValue: "0.8"
+---
+apiVersion: rollout.kayd.dev/v1beta1
+kind: CanaryRollout
+metadata:
+  name: sample-api-scored
+  namespace: default
+spec:
+  targetRef:
+    name: sample-api
+  canaryImage: ghcr.io/org/sample-api:v2.0.0
+  analysis:
+    templates:
+      - name: scored-latency
+        weight: 4
+        critical: true        # a latency failure fails the canary regardless of score
+      - name: scored-error-rate
+        weight: 4
+      - name: scored-saturation
+        weight: 2
+    failureLimit: 3
+    inconclusiveLimit: 5
+    scoring:
+      passScore: 80           # default 80
+      marginalScore: 60       # default 60, must be <= passScore
+      inconclusivePolicy: Exclude   # Exclude (default) or CountAsZero
+  steps:
+    - setWeight: 10
+      pause: 2m
+    - setWeight: 50
+      pause: 2m
+    - setWeight: 100

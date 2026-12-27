@@ -351,6 +351,8 @@ kubectl rolloutguard promote sample-api-rollout          # advance one step
 kubectl rolloutguard promote sample-api-rollout --full   # promote immediately to 100%
 kubectl rolloutguard abort sample-api-rollout
 kubectl rolloutguard history sample-api-rollout          # terminal rollout cycles (revision history)
+kubectl rolloutguard undo sample-api-rollout             # roll back to the previous completed revision
+kubectl rolloutguard undo sample-api-rollout --to-revision 2 --dry-run   # preview a rollback to revision 2
 kubectl rolloutguard version
 
 # Live terminal dashboard (Ctrl+C to exit)
@@ -384,6 +386,31 @@ kubectl krew install --manifest rolloutguard.yaml
 kubectl rolloutguard watch sample-api-rollout
 ```
 
+#### Weighted multi-metric canary scoring
+
+By default every `MetricTemplate` referenced by an analysis configuration must pass. Setting `scoring` on `spec.analysis` (or on `spec.blueGreen.prePromotionAnalysis` / `postPromotionAnalysis`) switches that configuration to Kayenta-style weighted scoring:
+
+- Each entry in `templates` may set `weight` (1-100, default 1) and `critical` (default `false`).
+- `scoring.passScore` (default 80) and `scoring.marginalScore` (default 60, must be `<= passScore`) are percentages from 0 to 100.
+- `score = 100 * sum(weights of passing metrics) / sum(weights of scored metrics)`.
+- `scoring.inconclusivePolicy` decides how inconclusive metrics (for example an empty Prometheus vector) count: `Exclude` (default) leaves them out of the denominator, and `CountAsZero` keeps their weight in the denominator with no contribution. If every metric is inconclusive, the evaluation is treated as inconclusive.
+- Verdicts: `Pass` when the score is at least `passScore`, `Marginal` when it is at least `marginalScore` but below `passScore`, and `Fail` when it is below `marginalScore`. A failed `critical` metric forces `Fail` regardless of the score.
+- `Pass` advances the step (or passes the Blue-Green gate). `Marginal` holds the current step and counts against `inconclusiveLimit`, or against `failureLimit` when `inconclusiveLimit` is unset, exactly like an inconclusive check. `Fail` counts against `failureLimit` and rolls back once that limit is reached.
+- The result is recorded in `status.lastAnalysisScore` (`score`, `verdict`, `passScore`, `marginalScore`, `criticalFailure`, `evaluatedAt`, and a per-metric breakdown of `name`, `weight`, `critical`, `outcome`, `contribution`, and `message`). `kubectl rolloutguard status` and `watch` print it as `Canary Score`, and the embedded Web UI shows a Canary Score card with the threshold markers and the per-metric breakdown.
+- Each scored evaluation emits an `AnalysisScorePass`, `AnalysisScoreMarginal`, or `AnalysisScoreFail` Event, sets the `rollout.analysis.score` and `rollout.analysis.verdict` span attributes, and updates the `rolloutguard_analysis_score` gauge and `rolloutguard_analysis_score_verdicts_total` counter.
+
+See [`examples/weighted-scoring-canary.yaml`](examples/weighted-scoring-canary.yaml).
+
+#### Undo to a previous revision
+
+`kubectl rolloutguard undo <name> [--to-revision N] [--dry-run]` sets `spec.canaryImage` to the image of an earlier revision in `status.history`, and the controller then rolls that image out as a new cycle.
+
+- Without `--to-revision`, it picks the most recent `Completed` revision whose image differs from the current `spec.canaryImage`. If there is none, it falls back to the latest history entry's `previousImage`.
+- `--to-revision N` uses the image recorded for revision `N`, and lists the available revisions if `N` is not in `status.history`.
+- The rollout must be in a terminal phase (`Succeeded` or `Degraded`). If a rollout is still active, abort it first.
+- `undo` clears `spec.paused` and `spec.abort` so the restored revision can roll out.
+- `--dry-run` prints the planned change without modifying the cluster.
+
 ### 4. Watch Rollouts in the Embedded Live Web UI
 
 The manager can serve an embedded, **read-only** web dashboard. The dashboard, its CSS, and its JavaScript are compiled into the controller binary with `go:embed`, so it has no build step and loads no external fonts, scripts, or CDNs. It works fully offline and in air-gapped clusters. It is disabled by default. Enable it with `--ui-bind-address` (for example `:8090`); an empty value or `0` keeps it disabled, matching the `--metrics-bind-address` convention.
@@ -403,7 +430,7 @@ kubectl -n rolloutguard-system port-forward svc/rolloutguard-ui 8090:8090
 # open http://localhost:8090
 ```
 
-The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`). The dashboard adds a live traffic-flow visualizer driven by the current canary weight, pointer-tracked 3D tilt on the KPI and analysis cards, scroll-reveal sections, keyboard shortcuts (`↑`/`↓` or `j`/`k` to move between rollouts, `/` to focus search, `Esc` to clear filters), and copy buttons for `kubectl rolloutguard promote`, `abort`, and `watch` commands. The statistical analysis card plots the p-value against `α = 0.05` on a log scale and shows an effect-size meter. Animations are disabled when the browser requests reduced motion.
+The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`). The dashboard adds a live traffic-flow visualizer driven by the current canary weight, pointer-tracked 3D tilt on the KPI and analysis cards, scroll-reveal sections, keyboard shortcuts (`↑`/`↓` or `j`/`k` to move between rollouts, `/` to focus search, `Esc` to clear filters), and copy buttons for `kubectl rolloutguard promote`, `abort`, `watch`, and `undo` commands. When `status.lastAnalysisScore` is present, a Canary Score card shows the 0-100 weighted score with `marginalScore` and `passScore` markers, the verdict, and each metric's weight, outcome, and contribution. The statistical analysis card plots the p-value against `α = 0.05` on a log scale and shows an effect-size meter. Animations are disabled when the browser requests reduced motion.
 
 | Endpoint | Description |
 | --- | --- |

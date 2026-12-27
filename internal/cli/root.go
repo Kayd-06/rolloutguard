@@ -146,6 +146,7 @@ func NewRootCmd(opts *Options) *cobra.Command {
 		newResumeCmd(opts),
 		newPromoteCmd(opts),
 		newAbortCmd(opts),
+		newUndoCmd(opts),
 		newVersionCmd(opts),
 	)
 	return root

@@ -510,6 +510,7 @@ func (r *CanaryRolloutReconciler) bgInitializing(ctx context.Context, rollout *r
 	rollout.Status.FailedChecks = 0
 	rollout.Status.InconclusiveChecks = 0
 	rollout.Status.LastStatisticalAnalysis = nil
+	rollout.Status.LastAnalysisScore = nil
 	rollout.Status.StepStartedAt = nil
 	rollout.Status.BlueGreen = nil
 	bgStatus(rollout)
@@ -661,6 +662,7 @@ func analysisInconclusiveLimit(cfg *rolloutv1alpha1.AnalysisSpec) int32 {
 func (r *CanaryRolloutReconciler) bgAnalysisOutcome(rollout *rolloutv1alpha1.CanaryRollout, cfg *rolloutv1alpha1.AnalysisSpec, result AnalysisResult, stage string) string {
 	rollout.Status.LastAnalysisMessage = result.Message
 	rollout.Status.LastStatisticalAnalysis = statisticalStatus(result.Statistical)
+	r.recordAnalysisScore(rollout, result)
 	if result.Pending {
 		return "retry"
 	}

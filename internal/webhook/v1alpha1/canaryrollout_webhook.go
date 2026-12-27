@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	rolloutv1alpha1 "github.com/Kayd-06/rolloutguard/api/v1alpha1"
+	"github.com/Kayd-06/rolloutguard/internal/analysis"
 )
 
 const (
@@ -189,6 +190,17 @@ func (v *CanaryRolloutCustomValidator) validate(ctx context.Context, obj *rollou
 		if obj.Spec.Analysis.InconclusiveLimit < 0 {
 			allErrs = append(allErrs, field.Invalid(specPath.Child("analysis", "inconclusiveLimit"),
 				obj.Spec.Analysis.InconclusiveLimit, "inconclusiveLimit must be >= 0"))
+		}
+		allErrs = append(allErrs, validateAnalysisScoring(obj.Spec.Analysis, specPath.Child("analysis"))...)
+	}
+	if bg := obj.Spec.BlueGreen; bg != nil {
+		for name, a := range map[string]*rolloutv1alpha1.AnalysisSpec{
+			"prePromotionAnalysis":  bg.PrePromotionAnalysis,
+			"postPromotionAnalysis": bg.PostPromotionAnalysis,
+		} {
+			if a != nil {
+				allErrs = append(allErrs, validateAnalysisScoring(a, specPath.Child("blueGreen", name))...)
+			}
 		}
 	}
 
@@ -357,6 +369,39 @@ func httpRouteKey(r *rolloutv1alpha1.CanaryRollout) string {
 		ns = r.Namespace
 	}
 	return ns + "/" + r.Spec.TrafficRouting.HTTPRouteRef.Name
+}
+
+// validateAnalysisScoring validates weighted scoring thresholds and per-metric weights.
+func validateAnalysisScoring(a *rolloutv1alpha1.AnalysisSpec, aPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for i, ref := range a.Templates {
+		if ref.Weight != nil && (*ref.Weight < 1 || *ref.Weight > 100) {
+			errs = append(errs, field.Invalid(aPath.Child("templates").Index(i).Child("weight"), *ref.Weight,
+				"weight must be between 1 and 100"))
+		}
+	}
+	s := a.Scoring
+	if s == nil {
+		return errs
+	}
+	sPath := aPath.Child("scoring")
+	for name, v := range map[string]*int32{"passScore": s.PassScore, "marginalScore": s.MarginalScore} {
+		if v != nil && (*v < 0 || *v > 100) {
+			errs = append(errs, field.Invalid(sPath.Child(name), *v, name+" must be between 0 and 100"))
+		}
+	}
+	pass, marginal := analysis.ScoringThresholds(s)
+	if marginal > pass {
+		errs = append(errs, field.Invalid(sPath.Child("marginalScore"), marginal,
+			fmt.Sprintf("marginalScore must be <= passScore (effective passScore %d)", pass)))
+	}
+	switch s.InconclusivePolicy {
+	case "", rolloutv1alpha1.InconclusivePolicyExclude, rolloutv1alpha1.InconclusivePolicyCountAsZero:
+	default:
+		errs = append(errs, field.NotSupported(sPath.Child("inconclusivePolicy"), s.InconclusivePolicy,
+			[]string{string(rolloutv1alpha1.InconclusivePolicyExclude), string(rolloutv1alpha1.InconclusivePolicyCountAsZero)}))
+	}
+	return errs
 }
 
 const defaultScaleDownDelaySeconds = int32(30)

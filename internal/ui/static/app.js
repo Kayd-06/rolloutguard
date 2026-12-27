@@ -294,6 +294,7 @@
       ["promote", "kubectl rolloutguard promote " + target],
       ["abort", "kubectl rolloutguard abort " + target],
       ["watch", "kubectl rolloutguard watch " + target],
+      ["undo", "kubectl rolloutguard undo " + target],
     ].forEach(function (pair) {
       var btn = el("button", "chip");
       btn.type = "button";
@@ -876,6 +877,73 @@
     return s.panel;
   }
 
+  function scoreVerdictClass(v) {
+    return ["Pass", "Marginal", "Fail"].indexOf(v) >= 0 ? v : "Marginal";
+  }
+
+  function renderScore(r) {
+    var sc = r.lastAnalysisScore;
+    if (!sc) { return null; }
+    var s = section("Canary Score", "weighted multi-metric");
+    var card = el("div", "stats-card score-card tilt-card");
+    var head = el("div", "stats-head");
+    var verdict = scoreVerdictClass(sc.verdict);
+    head.appendChild(el("span", "score-value num", (sc.score || "0") + " / 100"));
+    head.appendChild(el("span", "badge verdict-" + verdict, String(sc.verdict || "Unknown").toUpperCase()));
+    if (sc.criticalFailure) { head.appendChild(el("span", "tag tag-crimson", "critical metric failed")); }
+    card.appendChild(head);
+
+    var score = clampWeight(parseFloat(sc.score));
+    var marginal = clampWeight(sc.marginalScore);
+    var pass = clampWeight(sc.passScore);
+    var bar = el("div", "score-bar");
+    bar.setAttribute("role", "img");
+    bar.setAttribute("aria-label", "Score " + (sc.score || "0") + " of 100, marginal threshold " + marginal + ", pass threshold " + pass + ", verdict " + verdict);
+    var fill = el("div", "score-fill score-" + verdict);
+    fill.style.width = score + "%";
+    bar.appendChild(fill);
+    [[marginal, "marginal " + marginal], [pass, "pass " + pass]].forEach(function (pair) {
+      var mk = el("div", "score-marker");
+      mk.style.left = pair[0] + "%";
+      mk.appendChild(el("span", pair[0] > 85 ? "flip" : "", pair[1]));
+      bar.appendChild(mk);
+    });
+    card.appendChild(bar);
+    var scale = el("div", "meter-scale");
+    scale.appendChild(el("span", "", "0"));
+    scale.appendChild(el("span", "", "100"));
+    card.appendChild(scale);
+
+    var metrics = sc.metrics || [];
+    if (metrics.length) {
+      var table = el("table", "conditions score-metrics");
+      var thead = el("thead");
+      var hr = el("tr");
+      ["Metric", "Weight", "Outcome", "Contribution", "Message"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+      thead.appendChild(hr);
+      table.appendChild(thead);
+      var tb = el("tbody");
+      metrics.forEach(function (m) {
+        var tr = el("tr");
+        var name = el("td", "", m.name);
+        if (m.critical) { name.appendChild(el("span", "tag tag-crimson", "critical")); }
+        tr.appendChild(name);
+        tr.appendChild(el("td", "num", m.weight));
+        tr.appendChild(el("td", "", m.outcome || "-"));
+        tr.appendChild(el("td", "num", (m.contribution || 0) + " / " + m.weight));
+        tr.appendChild(el("td", "msg", m.message || "-"));
+        tb.appendChild(tr);
+      });
+      table.appendChild(tb);
+      var wrap = el("div", "table-wrap");
+      wrap.appendChild(table);
+      card.appendChild(wrap);
+    }
+    if (sc.evaluatedAt) { card.appendChild(el("p", "muted", "evaluated " + fmtTime(sc.evaluatedAt))); }
+    s.body.appendChild(card);
+    return s.panel;
+  }
+
   /* ---- Conditions & history ---- */
 
   function renderConditions(r) {
@@ -1038,6 +1106,8 @@
     panel.appendChild(fl.panel);
     panel.appendChild(renderSteps(r));
     panel.appendChild(renderTraffic(r));
+    var scorePanel = renderScore(r);
+    if (scorePanel) { panel.appendChild(scorePanel); }
     panel.appendChild(renderStats(r));
     panel.appendChild(renderConditions(r));
     panel.appendChild(renderHistory(r));
