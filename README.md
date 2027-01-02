@@ -1,21 +1,48 @@
 # RolloutGuard
 
-Progressive canary delivery and automated SLO rollback Kubernetes operator written in Go using `controller-runtime`, Gateway API (`HTTPRoute`), Prometheus/HTTP SLO gates, admission webhooks, and a `kubectl` plugin.
+RolloutGuard is a Kubernetes operator for canary and Blue-Green deployments, with automated rollback when a release fails its SLO checks. It is written in Go with `controller-runtime` and uses Gateway API `HTTPRoute` resources to shift traffic.
+
+The latest release is [v1.2.0](https://github.com/Kayd-06/rolloutguard/releases/tag/v1.2.0). Helm chart version `1.2.0` installs the controller image `ghcr.io/kayd-06/rolloutguard:1.2.0`.
+
+## Features
+
+- **Canary and Blue-Green strategies:** shift traffic to a canary in weighted steps, or run a full Blue-Green preview and switch all traffic at once.
+- **Traffic routing:** Gateway API weighted splits, header-based routing, and request mirroring. Canary rollouts without an `HTTPRoute` split traffic approximately by scaling replicas.
+- **SLO analysis:** Prometheus queries with absolute or baseline-relative thresholds, HTTP probes, and Kubernetes Jobs. Optional statistical tests and weighted multi-metric scoring.
+- **Manual control and history:** manual approval gates, pause, resume, promote, and abort through the `kubectl rolloutguard` plugin, plus revision history and `undo`.
+- **Observability:** Prometheus metrics, an optional Grafana dashboard, OpenTelemetry tracing, HMAC-signed webhook alerts, a terminal dashboard, and an embedded read-only web UI.
+- **Safe operation:** CRD validation, optional admission webhooks and conflict detection, leader election for multiple replicas, and signed container images, Helm charts, and CLI releases.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     User["kubectl / kubectl-rolloutguard"] --> API["Kubernetes API Server"]
-    API -->|Mutate & Validate| WH["Admission Webhooks\n(Defaults + Conflict Guard)"]
-    API -->|Watch| CTRL["CanaryRolloutReconciler\n(State Machine + Finalizer)"]
-    CTRL -->|Weighted Split| GW["Gateway API HTTPRoute\n(or Replica-Ratio Fallback)"]
-    CTRL -->|Manage| CANARY["<name>-canary Deployment"]
-    CTRL -->|Evaluate SLOs| AN["TemplateAnalyzer\n(Prometheus PromQL / HTTP Probe)"]
+    API -->|Mutate & Validate| WH["Admission Webhooks<br/>(Defaults + Conflict Guard)"]
+    API -->|Watch| CTRL["CanaryRolloutReconciler<br/>(Canary + Blue-Green State Machines + Finalizer)"]
+    CTRL -->|Weights, Headers, Mirroring| GW["Gateway API HTTPRoute<br/>(or Replica / Service Selector Fallback)"]
+    CTRL -->|Manage| CANARY["Canary or Preview Deployment"]
+    CTRL -->|Evaluate SLOs| AN["TemplateAnalyzer<br/>(Prometheus / HTTP / Job)"]
     AN -->|Pass| CTRL
-    AN -->|Breach >= FailureLimit| RB["Automatic Rollback\n(Restore Stable + 100/0 Traffic)"]
-    CTRL -->|Expose| METRICS["Prometheus Metrics (/metrics)"]
+    AN -->|Failure Limit Reached| RB["Automatic Rollback<br/>(Restore Stable + 100/0 Traffic)"]
+    CTRL -->|Lifecycle Events| WHK["Webhook Alerts + Revision History"]
+    CTRL -->|Expose| METRICS["Prometheus Metrics, OpenTelemetry Traces"]
+    API -->|Cached Resources| CACHE["Manager Cache"]
+    UI["Embedded Read-Only Web UI"] -->|Read| CACHE
 ```
+
+The controller watches `CanaryRollout` resources across all namespaces, along with the Deployments and Jobs those rollouts own. It stores rollout progress in the resource's status, so a restarted controller resumes from the last persisted state. When a `CanaryRollout` is deleted, its finalizer restores the stable workload and traffic and removes the resources the controller created.
+
+| Path | Contents |
+| --- | --- |
+| [`cmd/manager`](cmd/manager), [`cmd/kubectl-rolloutguard`](cmd/kubectl-rolloutguard) | Controller and CLI entry points |
+| [`api/`](api) | `v1alpha1` and `v1beta1` resource definitions and conversion |
+| [`internal/controller`](internal/controller) | Canary and Blue-Green reconciliation |
+| [`internal/traffic`](internal/traffic), [`internal/analysis`](internal/analysis) | Traffic routing and SLO evaluation |
+| [`internal/webhook`](internal/webhook) | Admission defaulting and validation |
+| [`internal/cli`](internal/cli), [`internal/ui`](internal/ui) | `kubectl` plugin and embedded web UI |
+| [`internal/metrics`](internal/metrics), [`internal/telemetry`](internal/telemetry), [`internal/notify`](internal/notify) | Metrics, tracing, and webhook alerts |
+| [`deploy/helm/rolloutguard`](deploy/helm/rolloutguard) | Helm chart |
 
 ### Rollout State Machine
 
@@ -29,11 +56,17 @@ stateDiagram-v2
     Analyzing --> RollingBack: FailedChecks >= FailureLimit
     Progressing --> RollingBack: Manual Abort
     Analyzing --> RollingBack: Manual Abort
+    Initializing --> RollingBack: Manual Abort
+    Promoting --> RollingBack: Manual Abort
+    Progressing --> Promoting: Manual Full Promotion
+    Analyzing --> Promoting: Manual Full Promotion
     Promoting --> Succeeded: Promote Stable Image & Reset 100/0
     RollingBack --> Degraded: Keep Stable Image & Reset 100/0
     Succeeded --> Initializing: New CanaryImage
     Degraded --> Initializing: New CanaryImage
 ```
+
+This diagram covers canary rollouts. Blue-Green rollouts use the same `status.phase` values and report their detailed stage in `status.blueGreen.state`. Pausing a rollout (`spec.paused`) holds it while it is `Initializing`, `Progressing`, or `Analyzing`. Resuming continues from the same point, and aborting overrides a pause.
 
 ## Two-Minute Local Demo
 
@@ -42,21 +75,38 @@ To see RolloutGuard work end to end on your machine, run the one-command [`kind`
 ```bash
 ./examples/kind-demo/run.sh                   # Act 1: passing weighted canary, Act 2: fault-injected automatic rollback + undo dry run
 ./examples/kind-demo/run.sh --scenario all    # also run the Blue-Green preview, manual promotion, and cutover walkthrough
+./examples/kind-demo/run.sh --scenario blue-green   # run only the Blue-Green walkthrough
 ./examples/kind-demo/run.sh --no-wait         # exit after the walkthrough (non-interactive / CI)
 ./examples/kind-demo/run.sh --cleanup         # delete the rolloutguard-demo kind cluster
 ```
 
-The script creates or reuses a `kind` cluster named `rolloutguard-demo`. It builds and loads the controller and the demo-app images (v1 stable, v2 healthy, v3 faulty), installs the Gateway API `HTTPRoute` CRD, the local Helm chart with `ui.enabled=true`, and the self-contained Prometheus from the e2e suite, and port-forwards the embedded live Web UI to <http://localhost:8090>. Act 1 promotes a healthy canary that scores 100 / Pass on weighted Prometheus metrics. Act 2 rolls out a fault-injecting canary, and RolloutGuard detects the 5xx spike and automatically rolls traffic back to 100% stable (`Degraded`). See [`examples/kind-demo/README.md`](examples/kind-demo/README.md) for details.
+The script creates or reuses a `kind` cluster named `rolloutguard-demo`. It builds and loads the controller and the demo-app images (v1 stable, v2 healthy, v3 faulty), installs the Gateway API `HTTPRoute` CRD, the local Helm chart with `ui.enabled=true`, and the self-contained Prometheus from the e2e suite, and port-forwards the embedded live Web UI to <http://localhost:8090>. Act 1 promotes a healthy canary that scores 100 / Pass on weighted Prometheus metrics. Act 2 rolls out a fault-injecting canary, and RolloutGuard detects the 5xx spike and automatically rolls traffic back to 100% stable (`Degraded`). It finishes with `kubectl rolloutguard undo --dry-run`. The first run takes longer than two minutes because it creates the cluster and pulls images; use `--ui-port` if port 8090 is busy. See [`examples/kind-demo/README.md`](examples/kind-demo/README.md) for details.
 
 ## Quickstart
 
 ### 1. Install with Helm
 
+The Helm chart installs both CRDs (`CanaryRollout` and `MetricTemplate`) on a fresh install. To use Gateway API traffic routing, the cluster also needs the Gateway API CRDs; canary rollouts that do not reference an `HTTPRoute` use replica-based splitting instead.
+
+To install the published v1.2.0 release without a checkout:
+
 ```bash
-helm upgrade --install rolloutguard deploy/helm/rolloutguard   --namespace rolloutguard-system   --create-namespace   --wait
+helm upgrade --install rolloutguard oci://ghcr.io/kayd-06/charts/rolloutguard --version 1.2.0 \
+  --namespace rolloutguard-system \
+  --create-namespace \
+  --wait
 ```
 
-Enable HA leader election, admission webhooks (with `cert-manager`), Prometheus Operator `ServiceMonitor`, and the auto-provisioned Grafana dashboard ConfigMap (`grafana_dashboard: "1"`):
+Or, from a checkout of this repository:
+
+```bash
+helm upgrade --install rolloutguard deploy/helm/rolloutguard \
+  --namespace rolloutguard-system \
+  --create-namespace \
+  --wait
+```
+
+The chart uses `ghcr.io/kayd-06/rolloutguard` with the chart's `appVersion` (`1.2.0` for this release) unless you override `image.tag`. The default install runs one replica. Enable two replicas, admission webhooks (with `cert-manager`), the Prometheus Operator `ServiceMonitor`, the web UI, and the Grafana dashboard ConfigMap (`grafana_dashboard: "1"`):
 
 ```bash
 helm upgrade --install rolloutguard deploy/helm/rolloutguard \
@@ -67,28 +117,67 @@ helm upgrade --install rolloutguard deploy/helm/rolloutguard \
   --set webhooks.certManager.enabled=true \
   --set metrics.serviceMonitor.enabled=true \
   --set grafanaDashboard.enabled=true \
+  --set ui.enabled=true \
   --wait
 ```
 
+With `certManager` enabled, the chart creates a `Certificate`; if `webhooks.certManager.issuerRef` is empty, it also creates a self-signed `Issuer`. Without cert-manager, provide your own certificate through `webhooks.certSecretName` and set `webhooks.caBundle`.
+
+| Helm value | Manager flag | Default | Description |
+| --- | --- | --- | --- |
+| `replicaCount` | | `1` | Number of controller replicas. |
+| `leaderElection.enabled` | `--leader-elect` | Helm: `true`; manager: `false` | Use leader election so only one replica reconciles. The chart always enables it when `replicaCount` is greater than 1. |
+| `image.repository`, `image.tag` | | `ghcr.io/kayd-06/rolloutguard`, chart `appVersion` | Controller image. |
+| `controller.maxConcurrentReconciles` | `--max-concurrent-reconciles` | `4` | Maximum number of concurrent `CanaryRollout` reconciliations. Must be at least 1. |
+| `webhooks.enabled` | `--enable-webhooks` | `false` | Enable admission defaulting and validation, and register the conversion endpoint. |
+| `metrics.bindAddress`, `metrics.secure` | `--metrics-bind-address`, `--metrics-secure` | `:8080`, `false` | Metrics listener. Set the address to `0` to disable it. |
+| `healthProbe.bindAddress` | `--health-probe-bind-address` | `:8081` | Listener for `/healthz` and `/readyz`. |
+| `ui.enabled` | `--ui-bind-address` | `false` | Embedded read-only web UI. |
+| `podDisruptionBudget.enabled` | | `false` | Create a PodDisruptionBudget (`minAvailable: 1`). |
+
+See [`values.yaml`](deploy/helm/rolloutguard/values.yaml) for resource limits, scheduling, and the remaining settings. The controller runs as a non-root user with a read-only root filesystem and all capabilities dropped.
+
+#### Upgrade or uninstall
+
+Helm installs CRDs from the chart's `crds/` directory but does not update them during an upgrade. From a checkout of the target release, update the CRDs first, then upgrade the release, passing the same settings you used to install it:
+
+```bash
+kubectl apply --server-side -f deploy/helm/rolloutguard/crds/
+
+helm upgrade rolloutguard oci://ghcr.io/kayd-06/charts/rolloutguard --version 1.2.0 \
+  --namespace rolloutguard-system \
+  --wait
+```
+
+If you previously enabled the [conversion webhook](#conversion-webhook-optional), check the CRD `spec.conversion` settings afterwards, because the shipped CRDs use `strategy: None`.
+
+To uninstall:
+
+```bash
+helm uninstall rolloutguard --namespace rolloutguard-system
+```
+
+Helm leaves the CRDs in place, which keeps existing custom resources. Deleting the CRDs deletes those resources as well.
+
 #### Install the signed OCI Helm chart from GHCR
 
-Tagged releases (`v*`) publish the chart to GHCR as an OCI artifact with `.github/workflows/helm-chart.yml`. The chart version drops the leading `v` from the tag (`v1.0.0` becomes `1.0.0`), and the pushed digest is signed with keyless Cosign (GitHub OIDC).
+Tagged releases (`v*`) publish the chart to GHCR as an OCI artifact with `.github/workflows/helm-chart.yml`. The chart version drops the leading `v` from the tag (`v1.2.0` becomes `1.2.0`), and the pushed digest is signed with keyless Cosign (GitHub OIDC).
 
 ```bash
 CHART_VERSION=1.2.0   # chart version without the leading "v"
-
-helm install rolloutguard oci://ghcr.io/kayd-06/charts/rolloutguard --version "${CHART_VERSION}" \
-  --namespace rolloutguard-system \
-  --create-namespace \
-  --wait
 
 # Verify the chart signature before installing (optional)
 cosign verify "ghcr.io/kayd-06/charts/rolloutguard:${CHART_VERSION}" \
   --certificate-identity-regexp '^https://github.com/Kayd-06/rolloutguard/\.github/workflows/helm-chart\.yml@refs/(heads/.+|tags/v.*)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+helm upgrade --install rolloutguard oci://ghcr.io/kayd-06/charts/rolloutguard --version "${CHART_VERSION}" \
+  --namespace rolloutguard-system \
+  --create-namespace \
+  --wait
 ```
 
-The OCI chart is published when a `v*` tag is pushed. Until the first release tag exists, install from a checkout with the commands above.
+Chart versions `1.0.0`, `1.1.0`, and `1.2.0` are published on GHCR.
 
 ### 2. Define a `MetricTemplate` and `CanaryRollout`
 
@@ -115,8 +204,6 @@ spec:
     maxValue: "0.01"
     maxDelta: "0.005"   # canary - baseline <= 0.005
     maxRatio: "1.5"     # canary <= baseline * 1.5
-  interval: 15s
-  failureLimit: 2
 ---
 apiVersion: rollout.kayd.dev/v1alpha1
 kind: CanaryRollout
@@ -146,9 +233,67 @@ spec:
     inconclusiveLimit: 3  # tolerate empty Prometheus vectors during canary warm-up before rolling back
 ```
 
+The target Deployment, and any Services and `HTTPRoute` used for traffic routing, must already exist. Within an application's namespace, RolloutGuard creates the `<rollout>-canary` Deployment and analysis Jobs. For a Gateway API route, see the [sample `HTTPRoute`](config/samples/rollout_v1alpha1_canaryrollout_gateway.yaml); omit `spec.trafficRouting` to split traffic by replica ratio.
+
+#### Configuration reference
+
+Both CRDs are namespaced. `CanaryRollout` has the short names `cr` and `rollout`; `MetricTemplate` has the short name `mt`. The full schemas are in [`api/v1alpha1`](api/v1alpha1) and [`api/v1beta1`](api/v1beta1).
+
+`CanaryRollout` `spec`:
+
+| Field | Description |
+| --- | --- |
+| `targetRef` | Required. `name` of the Deployment in the same namespace and optional `containerName` (defaults to the first container). Immutable after creation. |
+| `canaryImage` | Required. Image to roll out. Changing it after a rollout reaches `Succeeded` or `Degraded` starts a new cycle, provided `spec.abort` is `false`. |
+| `steps` | Canary stages, each with `setWeight` (0-100), optional `pause`, and optional `manualGate`. Required unless `blueGreen` is set. |
+| `blueGreen` | Use the [Blue-Green strategy](#blue-green-deployment-strategy-specbluegreen) instead of canary steps. |
+| `trafficRouting` | `httpRouteRef` (`name`, optional `namespace`), `stableServiceName` (default: target Deployment name), `canaryServiceName` (default: `<rollout>-canary`), `headerRouting`, and `mirror`. |
+| `analysis` | `templates`, `failureLimit`, `inconclusiveLimit`, and optional `scoring`. Also used for `blueGreen.prePromotionAnalysis` and `postPromotionAnalysis`. |
+| `paused`, `abort` | Hold the current weight, or roll back to the stable version. Usually set through the CLI. |
+| `notifications.webhooks` | [Webhook alerts](#signed-webhook-alerts--rollout-revision-history) for lifecycle events. |
+| `revisionHistoryLimit` | Number of terminal cycles kept in `status.history`, from 1 to 50 (default 10). |
+
+Each `analysis.templates` entry has a `name`, an optional `namespace` (defaults to the rollout's namespace), and optional `weight` and `critical` settings for weighted scoring. The controller rolls back when the number of failed analyses reaches `analysis.failureLimit`. If that field is unset, the admission webhook defaults it to 3 when templates are configured; without the webhook, the controller uses 1. When `inconclusiveLimit` is omitted or 0, inconclusive results count as failures.
+
+The admission webhook also sets a `30s` pause on intermediate canary steps that omit `pause` and do not use `manualGate`. Without that default, a step with no pause or a zero pause advances as soon as its analysis passes.
+
+`MetricTemplate` `spec`:
+
+| Field | Description |
+| --- | --- |
+| `provider` | Required: `prometheus`, `http`, or `job`. |
+| `prometheus` | `address`, `query`, and optional `baselineQuery`. |
+| `http` | `url`, `method` (default `GET`), `expectedStatus` (default `200`), and `timeout` (default `5s`). |
+| `job` | `image`, `command`, `args`, `env`, `serviceAccountName`, and the Job limits described [below](#gateway-api-traffic-mirroring--kubernetes-job-analysis). |
+| `successCondition` | Decimal strings: inclusive `minValue` and `maxValue`; for Prometheus baseline comparisons, `maxDelta` (`canary - baseline`) and `maxRatio` (`canary <= baseline * maxRatio`). For HTTP probes, the thresholds apply to latency in milliseconds. |
+| `statistical` | Optional [statistical analysis](#statistical-canary-analysis-mann-whitney-u--welchs-t-test) for Prometheus. |
+| `interval`, `failureLimit` | Accepted by the API and defaulted by the admission webhook to `30s` and `3`, but the controller currently does not use them. See [Limitations](#limitations). |
+
+Prometheus queries and HTTP probe URLs support the Go template variables `{{.Namespace}}`, `{{.RolloutName}}`, `{{.TargetDeployment}}`, `{{.CanaryDeployment}}`, `{{.StableImage}}`, and `{{.CanaryImage}}`, as well as the Job template variables listed below.
+
+HTTP probe example (also in [`config/samples/rollout_v1alpha1_metrictemplate_http.yaml`](config/samples/rollout_v1alpha1_metrictemplate_http.yaml)):
+
+```yaml
+apiVersion: rollout.kayd.dev/v1alpha1
+kind: MetricTemplate
+metadata:
+  name: canary-health-probe
+spec:
+  provider: http
+  http:
+    url: http://{{.CanaryDeployment}}.{{.Namespace}}.svc.cluster.local:8080/healthz
+    method: GET
+    expectedStatus: 200
+    timeout: 3s
+  successCondition:
+    maxValue: "250"   # latency in milliseconds
+```
+
+`CanaryRollout` status contains `phase`, `currentStepIndex`, `currentWeight`, `stableImage`, `canaryImage`, failure and inconclusive counts, the latest analysis results, `waitingForApproval`, `history`, and `blueGreen` state. Its conditions are `Ready`, `Progressing`, `Degraded`, `Paused`, and `ManualGate`.
+
 #### Dark-Launch Header Routing & Manual Approval Gates
 
-For zero-risk QA verification before shifting public traffic, pair Gateway API `headerRouting` with a `0%` `manualGate` step:
+For QA verification before shifting public traffic, pair Gateway API `headerRouting` with a `0%` `manualGate` step:
 
 ```yaml
 apiVersion: rollout.kayd.dev/v1alpha1
@@ -350,6 +495,21 @@ With Blue-Green, the new (green) revision runs as the preview Deployment (`<roll
 
 `kubectl rolloutguard list` shows a `STRATEGY` column (`Canary` or `BlueGreen`) and, for Blue-Green rollouts, the Blue-Green state in the `STEP` column. `status` and `watch` print the strategy, Blue-Green state (including the scale-down countdown), which revision is live, and the active/preview Services. The embedded live Web UI shows a Blue-Green badge, a Blue-Green strategy card, and labels the traffic-flow visualizer BLUE/GREEN with a dashed preview lane while live traffic is still on blue.
 
+#### Weighted multi-metric canary scoring
+
+By default every `MetricTemplate` referenced by an analysis configuration must pass. Setting `scoring` on `spec.analysis` (or on `spec.blueGreen.prePromotionAnalysis` / `postPromotionAnalysis`) switches that configuration to Kayenta-style weighted scoring:
+
+- Each entry in `templates` may set `weight` (1-100, default 1) and `critical` (default `false`).
+- `scoring.passScore` (default 80) and `scoring.marginalScore` (default 60, must be `<= passScore`) are percentages from 0 to 100.
+- `score = 100 * sum(weights of passing metrics) / sum(weights of scored metrics)`.
+- `scoring.inconclusivePolicy` decides how inconclusive metrics (for example an empty Prometheus vector) count: `Exclude` (default) leaves them out of the denominator, and `CountAsZero` keeps their weight in the denominator with no contribution. If every metric is inconclusive, the evaluation is treated as inconclusive.
+- Verdicts: `Pass` when the score is at least `passScore`, `Marginal` when it is at least `marginalScore` but below `passScore`, and `Fail` when it is below `marginalScore`. A failed `critical` metric forces `Fail` regardless of the score.
+- `Pass` advances the step (or passes the Blue-Green gate). `Marginal` holds the current step and counts against `inconclusiveLimit`, or against `failureLimit` when `inconclusiveLimit` is unset, exactly like an inconclusive check. `Fail` counts against `failureLimit` and rolls back once that limit is reached.
+- The result is recorded in `status.lastAnalysisScore` (`score`, `verdict`, `passScore`, `marginalScore`, `criticalFailure`, `evaluatedAt`, and a per-metric breakdown of `name`, `weight`, `critical`, `outcome`, `contribution`, and `message`). `kubectl rolloutguard status` and `watch` print it as `Canary Score`, and the embedded Web UI shows a Canary Score card with the threshold markers and the per-metric breakdown.
+- Each scored evaluation emits an `AnalysisScorePass`, `AnalysisScoreMarginal`, or `AnalysisScoreFail` Event, sets the `rollout.analysis.score` and `rollout.analysis.verdict` span attributes, and updates the `rolloutguard_analysis_score` gauge and `rolloutguard_analysis_score_verdicts_total` counter.
+
+See [`examples/weighted-scoring-canary.yaml`](examples/weighted-scoring-canary.yaml).
+
 ### 3. Control Rollouts with `kubectl rolloutguard`
 
 ```bash
@@ -380,16 +540,23 @@ kubectl rolloutguard status sample-api-rollout -w --dashboard           # same d
 
 #### Install the CLI from a release or with Krew
 
-Release archives are built by GoReleaser for `linux`, `darwin`, and `windows` on `amd64` and `arm64`:
+Release archives are built by GoReleaser for `linux`, `darwin`, and `windows` on `amd64` and `arm64`. Linux and macOS archives are `.tar.gz`; Windows archives are `.zip`. Keep the original archive filename so that `sha256sum` can find it:
 
 ```bash
 VERSION=1.2.0   # release version without the leading "v"
-curl -sSfL -o rolloutguard.tar.gz   "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/rolloutguard_${VERSION}_linux_amd64.tar.gz"
-curl -sSfL -o checksums.txt   "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt
-tar -xzf rolloutguard.tar.gz kubectl-rolloutguard
+ARCHIVE="rolloutguard_${VERSION}_linux_amd64.tar.gz"
+curl -sSfL -O "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/${ARCHIVE}"
+curl -sSfL -o checksums.txt "https://github.com/Kayd-06/rolloutguard/releases/download/v${VERSION}/checksums.txt"
+grep " ${ARCHIVE}$" checksums.txt | sha256sum -c -
+tar -xzf "${ARCHIVE}" kubectl-rolloutguard
 sudo install kubectl-rolloutguard /usr/local/bin/kubectl-rolloutguard
 kubectl rolloutguard version
+```
+
+The CLI can also be built directly from a release tag with Go 1.27 or later:
+
+```bash
+go install github.com/Kayd-06/rolloutguard/cmd/kubectl-rolloutguard@v1.2.0
 ```
 
 The Krew manifest template lives at [`deploy/krew/rolloutguard.yaml`](deploy/krew/rolloutguard.yaml). Fill in the release tag and the `sha256` values from that release's `checksums.txt`, then:
@@ -398,21 +565,6 @@ The Krew manifest template lives at [`deploy/krew/rolloutguard.yaml`](deploy/kre
 kubectl krew install --manifest rolloutguard.yaml
 kubectl rolloutguard watch sample-api-rollout
 ```
-
-#### Weighted multi-metric canary scoring
-
-By default every `MetricTemplate` referenced by an analysis configuration must pass. Setting `scoring` on `spec.analysis` (or on `spec.blueGreen.prePromotionAnalysis` / `postPromotionAnalysis`) switches that configuration to Kayenta-style weighted scoring:
-
-- Each entry in `templates` may set `weight` (1-100, default 1) and `critical` (default `false`).
-- `scoring.passScore` (default 80) and `scoring.marginalScore` (default 60, must be `<= passScore`) are percentages from 0 to 100.
-- `score = 100 * sum(weights of passing metrics) / sum(weights of scored metrics)`.
-- `scoring.inconclusivePolicy` decides how inconclusive metrics (for example an empty Prometheus vector) count: `Exclude` (default) leaves them out of the denominator, and `CountAsZero` keeps their weight in the denominator with no contribution. If every metric is inconclusive, the evaluation is treated as inconclusive.
-- Verdicts: `Pass` when the score is at least `passScore`, `Marginal` when it is at least `marginalScore` but below `passScore`, and `Fail` when it is below `marginalScore`. A failed `critical` metric forces `Fail` regardless of the score.
-- `Pass` advances the step (or passes the Blue-Green gate). `Marginal` holds the current step and counts against `inconclusiveLimit`, or against `failureLimit` when `inconclusiveLimit` is unset, exactly like an inconclusive check. `Fail` counts against `failureLimit` and rolls back once that limit is reached.
-- The result is recorded in `status.lastAnalysisScore` (`score`, `verdict`, `passScore`, `marginalScore`, `criticalFailure`, `evaluatedAt`, and a per-metric breakdown of `name`, `weight`, `critical`, `outcome`, `contribution`, and `message`). `kubectl rolloutguard status` and `watch` print it as `Canary Score`, and the embedded Web UI shows a Canary Score card with the threshold markers and the per-metric breakdown.
-- Each scored evaluation emits an `AnalysisScorePass`, `AnalysisScoreMarginal`, or `AnalysisScoreFail` Event, sets the `rollout.analysis.score` and `rollout.analysis.verdict` span attributes, and updates the `rolloutguard_analysis_score` gauge and `rolloutguard_analysis_score_verdicts_total` counter.
-
-See [`examples/weighted-scoring-canary.yaml`](examples/weighted-scoring-canary.yaml).
 
 #### Undo to a previous revision
 
@@ -436,14 +588,15 @@ go run ./cmd/manager --ui-bind-address=:8090
 # open http://localhost:8090
 
 # Or enable it in the Helm chart (adds --ui-bind-address=:8090, container port "ui",
-# and a ClusterIP Service <release>-rolloutguard-ui)
-helm upgrade --install rolloutguard deploy/helm/rolloutguard -n rolloutguard-system --create-namespace   --set ui.enabled=true
+# and a ClusterIP Service named <release>-ui if <release> contains "rolloutguard",
+# or <release>-rolloutguard-ui otherwise)
+helm upgrade --install rolloutguard deploy/helm/rolloutguard -n rolloutguard-system --create-namespace --set ui.enabled=true
 
 kubectl -n rolloutguard-system port-forward svc/rolloutguard-ui 8090:8090
 # open http://localhost:8090
 ```
 
-The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`). The dashboard adds a live traffic-flow visualizer driven by the current canary weight, pointer-tracked 3D tilt on the KPI and analysis cards, scroll-reveal sections, keyboard shortcuts (`↑`/`↓` or `j`/`k` to move between rollouts, `/` to focus search, `Esc` to clear filters), and copy buttons for `kubectl rolloutguard promote`, `abort`, `watch`, and `undo` commands. When `status.lastAnalysisScore` is present, a Canary Score card shows the 0-100 weighted score with `marginalScore` and `passScore` markers, the verdict, and each metric's weight, outcome, and contribution. The statistical analysis card plots the p-value against `α = 0.05` on a log scale and shows an effect-size meter. Animations are disabled when the browser requests reduced motion.
+Every controller replica serves the dashboard. The page shows a live connection indicator (`Live` / `Reconnecting`), namespace and phase filters, a search box, and summary counts (Total, Progressing, Waiting Approval, Paused, Succeeded, Rolled Back). Each rollout row shows its phase, canary image, stable/canary traffic split, current step, and statistical verdict. Selecting a rollout opens a detail panel with the canary step progression (weights, pauses, manual gates), traffic routing badges (Gateway API weighted routing, header routing, traffic mirroring, replicas), a statistical canary analysis card (`status.lastStatisticalAnalysis`: template, method, direction, verdict, p-value, effect size, sample counts), the Conditions table, and the revision history timeline (`status.history`). The dashboard adds a live traffic-flow visualizer driven by the current canary weight, pointer-tracked 3D tilt on the KPI and analysis cards, scroll-reveal sections, keyboard shortcuts (`↑`/`↓` or `j`/`k` to move between rollouts, `/` to focus search, `Esc` to clear filters), and copy buttons for `kubectl rolloutguard promote`, `abort`, `watch`, and `undo` commands. When `status.lastAnalysisScore` is present, a Canary Score card shows the 0-100 weighted score with `marginalScore` and `passScore` markers, the verdict, and each metric's weight, outcome, and contribution. The statistical analysis card plots the p-value against `α = 0.05` on a log scale and shows an effect-size meter. Animations are disabled when the browser requests reduced motion.
 
 | Endpoint | Description |
 | --- | --- |
@@ -451,9 +604,33 @@ The page shows a live connection indicator (`Live` / `Reconnecting`), namespace 
 | `GET /api/healthz` | `{"status":"ok"}`. |
 | `GET /api/rollouts` | JSON snapshot of all `CanaryRollout`s sorted by `namespace/name`, with summary counts. Optional `?namespace=` and `?phase=` filters. |
 | `GET /api/rollouts/{namespace}/{name}` | JSON detail for one rollout (`404` if it does not exist). |
-| `GET /api/events` | Server-Sent Events stream. It sends a `rollouts` event with the current snapshot on connect, then another `rollouts` event only when the snapshot changes (checked about every 1.5s), plus periodic `: keepalive` comments. |
+| `GET /api/events` | Server-Sent Events stream. It sends a `rollouts` event with the current snapshot on connect, then another `rollouts` event only when the snapshot changes (checked about every 1.5s), plus `: keepalive` comments every 15 seconds. |
 
-The dashboard has no authentication of its own, so keep the Service cluster-internal (the default `ClusterIP`) and reach it through `kubectl port-forward` or an authenticating proxy.
+Browsers without Server-Sent Events support poll `/api/rollouts` every 3 seconds. The dashboard has no authentication of its own, so keep the Service cluster-internal (the default `ClusterIP`) and reach it through `kubectl port-forward` or an authenticating proxy.
+
+## Metrics
+
+The controller exposes Prometheus metrics on `/metrics` (port `8080` by default), alongside the standard controller-runtime metrics.
+
+```bash
+kubectl -n rolloutguard-system port-forward svc/rolloutguard-metrics 8080:8080
+curl -s http://localhost:8080/metrics | grep '^rolloutguard_'
+```
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `rolloutguard_rollout_phase` | Gauge | `namespace`, `name`, `phase` | 1 for the rollout's current phase, 0 for the other phases. Removed when the rollout is deleted. |
+| `rolloutguard_step_promotions_total` | Counter | `namespace`, `rollout` | Number of step promotions. |
+| `rolloutguard_rollbacks_total` | Counter | `namespace`, `rollout`, `reason` | Rollbacks. `reason` is `slo_breach`, `inconclusive_limit`, `abort`, `pre_promotion_analysis`, or `post_promotion_analysis`. |
+| `rolloutguard_analysis_evaluations_total` | Counter | `provider`, `result` | Analysis evaluations by provider (`prometheus`, `http`, `job`). Results are `passed`, `failed`, `inconclusive`, `error`, and `pending`. |
+| `rolloutguard_analysis_duration_seconds` | Histogram | `provider` | Duration of analysis evaluations. |
+| `rolloutguard_analysis_score` | Gauge | `namespace`, `rollout` | Latest weighted analysis score (0-100). |
+| `rolloutguard_analysis_score_verdicts_total` | Counter | `namespace`, `rollout`, `verdict` | Weighted evaluations by verdict (`Pass`, `Marginal`, `Fail`). |
+| `rolloutguard_webhook_deliveries_total` | Counter | `event`, `result` | Notification deliveries. `result` is `success` or `error`. |
+
+Set `metrics.serviceMonitor.enabled=true` to create a Prometheus Operator `ServiceMonitor` (default scrape interval `30s`, timeout `10s`). Use `metrics.serviceMonitor.additionalLabels` to match your Prometheus discovery rules. `metrics.secure=true` serves metrics over HTTPS.
+
+Set `grafanaDashboard.enabled=true` to create a ConfigMap with an eight-panel Grafana dashboard covering active and degraded rollouts, lifecycle phases, step promotions, rollbacks, analysis rates, and analysis latency. The default label `grafana_dashboard: "1"` lets a Grafana sidecar discover it. Change `grafanaDashboard.namespace`, `labels`, or `annotations` if the sidecar looks elsewhere.
 
 ## Supply Chain: SBOM and Signatures
 
@@ -463,13 +640,13 @@ The dashboard has no authentication of its own, so keep the Service cluster-inte
 
 ```bash
 # Verify the container image signature
-cosign verify ghcr.io/kayd-06/rolloutguard:<tag> \
+cosign verify ghcr.io/kayd-06/rolloutguard:1.2.0 \
   --certificate-identity-regexp '^https://github.com/Kayd-06/rolloutguard/\.github/workflows/images\.yml@refs/(heads/main|tags/v.*)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # Inspect the SBOM and provenance attestations attached to the image
-docker buildx imagetools inspect ghcr.io/kayd-06/rolloutguard:<tag> --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/kayd-06/rolloutguard:<tag> --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/kayd-06/rolloutguard:1.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/kayd-06/rolloutguard:1.2.0 --format '{{ json .Provenance }}'
 
 # Verify the CLI release checksums signature
 cosign verify-blob checksums.txt \
@@ -479,6 +656,16 @@ cosign verify-blob checksums.txt \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
+Container image tags:
+
+| Tag | Published on | Example |
+| --- | --- | --- |
+| `<major>.<minor>.<patch>` | Release tag | `1.2.0` |
+| `<major>.<minor>` | Release tag | `1.2` |
+| `latest` | Most recent release | `latest` |
+| `main` | Push to `main` | `main` |
+| `sha-<commit>` | Push to `main` or a release tag | `sha-d96fcfd` |
+
 Build the multi-arch image locally without pushing:
 
 ```bash
@@ -486,9 +673,9 @@ docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=ro
 goreleaser check && goreleaser release --snapshot --clean   # local snapshot release of kubectl-rolloutguard
 ```
 
-### OpenTelemetry Distributed Tracing
+## OpenTelemetry Distributed Tracing
 
-Tracing is disabled by default and adds no overhead until an OTLP endpoint is configured. When enabled, the manager exports spans over **OTLP/HTTP** (standard collector port `4318`, path `/v1/traces`) using a `ParentBased(TraceIDRatioBased(ratio))` sampler and the W3C `TraceContext` + `Baggage` propagators.
+Tracing is disabled by default; the manager uses a no-op tracer until an OTLP endpoint is configured. When enabled, the manager exports spans over **OTLP/HTTP** (standard collector port `4318`, path `/v1/traces`) using a `ParentBased(TraceIDRatioBased(ratio))` sampler and the W3C `TraceContext` + `Baggage` propagators.
 
 | Manager flag | Helm value | Default | Description |
 | --- | --- | --- | --- |
@@ -498,7 +685,7 @@ Tracing is disabled by default and adds no overhead until an OTLP endpoint is co
 | `--max-concurrent-reconciles` | `controller.maxConcurrentReconciles` | `4` | Maximum number of `CanaryRollout`s reconciled concurrently. |
 
 ```bash
-helm upgrade --install rolloutguard deploy/helm/rolloutguard -n rolloutguard-system --create-namespace   --set telemetry.otlpEndpoint=http://otel-collector.observability:4318   --set telemetry.insecure=true   --set telemetry.sampleRatio=0.25
+helm upgrade --install rolloutguard deploy/helm/rolloutguard -n rolloutguard-system --create-namespace --set telemetry.otlpEndpoint=http://otel-collector.observability:4318   --set telemetry.insecure=true   --set telemetry.sampleRatio=0.25
 ```
 
 Each `CanaryRollout.Reconcile` starts a root span (attributes `rollout.namespace`, `rollout.name`, `rollout.phase`, `rollout.step_index`, `rollout.weight`; errors are recorded) with child spans for:
@@ -508,6 +695,8 @@ Each `CanaryRollout.Reconcile` starts a root span (attributes `rollout.namespace
 - `notify.WebhookDispatch` and per-attempt `notify.WebhookAttempt` (`webhook.name`, `webhook.event`, `webhook.attempt`, `http.status_code`) in `internal/notify`. Deliveries run asynchronously, so the originating reconcile's span context is carried with each queued delivery to keep them in the same trace. Outgoing webhook requests carry the W3C `traceparent` (and `baggage`) headers so receivers can continue the trace.
 
 ## Benchmarks
+
+The microbenchmarks are in [`internal/controller/benchmark_test.go`](internal/controller/benchmark_test.go). The results below were recorded when the benchmarks were added in [#5](https://github.com/Kayd-06/rolloutguard/pull/5); the scale results further down were recorded for [#11](https://github.com/Kayd-06/rolloutguard/pull/11).
 
 Measured with `go test -bench=. -benchmem -run=^$ ./internal/...` on `linux/amd64` (`Intel(R) Xeon(R) Processor`, `go1.27.3`):
 
@@ -545,7 +734,7 @@ Measured on `linux/amd64` (`Intel(R) Xeon(R) Processor`, 8 CPUs, `go1.27.3`):
 | GC cycles during run | 30 |
 | Heap objects after | 83,499 |
 
-Convergence time runs from just before the concurrent `CanaryRollout` creation until all 100 report `Succeeded` (polled every 20 ms). Latency percentiles use the nearest-rank method over every reconcile recorded up to convergence. Heap figures come from `runtime.ReadMemStats` for the whole test process (including the controller-runtime client and cache), taken after a forced GC before creation and immediately after convergence.
+This test uses envtest and no analysis templates, so the timings do not include scheduling real Pods or waiting for Prometheus. Convergence time runs from just before the concurrent `CanaryRollout` creation until all 100 report `Succeeded` (polled every 20 ms). Latency percentiles use the nearest-rank method over every reconcile recorded up to convergence. Heap figures come from `runtime.ReadMemStats` for the whole test process (including the controller-runtime client and cache), taken after a forced GC before creation and immediately after convergence.
 
 ## API Versions: `v1alpha1`, `v1beta1`, CEL Validation, and Conversion
 
@@ -565,14 +754,20 @@ Both versions carry `x-kubernetes-validations` rules, so the kube-apiserver enfo
 | Field | Rule | Message |
 | --- | --- | --- |
 | `spec.targetRef` | `self == oldSelf` | `targetRef is immutable once created` |
-| `spec.trafficRouting` | `!has(self.headerRouting) || has(self.httpRouteRef)` | `headerRouting requires httpRouteRef` |
-| `spec.trafficRouting` | `!has(self.mirror) || !has(self.mirror.enabled) || !self.mirror.enabled || has(self.httpRouteRef)` | `mirror requires httpRouteRef` |
-| `spec.notifications.webhooks[]` | `self.url.startsWith('http://') || self.url.startsWith('https://')` | `webhook url must start with http:// or https://` |
-| `MetricTemplate` `spec` | `provider != 'prometheus'` requires `prometheus.query` | `prometheus.query is required when provider is prometheus` |
-| `MetricTemplate` `spec` | `provider != 'http'` requires `http.url` | `http.url is required when provider is http` |
-| `MetricTemplate` `spec` | `provider != 'job'` requires `job.image` | `job.image is required when provider is job` |
+| `spec.trafficRouting` | `!has(self.headerRouting) \|\| has(self.httpRouteRef)` | `headerRouting requires httpRouteRef` |
+| `spec.trafficRouting` | `!has(self.mirror) \|\| !has(self.mirror.enabled) \|\| !self.mirror.enabled \|\| has(self.httpRouteRef)` | `mirror requires httpRouteRef` |
+| `spec.notifications.webhooks[]` | `self.url.startsWith('http://') \|\| self.url.startsWith('https://')` | `webhook url must start with http:// or https://` |
+| `MetricTemplate` `spec` | `self.provider != 'prometheus' \|\| (has(self.prometheus) && has(self.prometheus.query) && size(self.prometheus.query) > 0)` | `prometheus.query is required when provider is prometheus` |
+| `MetricTemplate` `spec` | `self.provider != 'http' \|\| (has(self.http) && has(self.http.url) && size(self.http.url) > 0)` | `http.url is required when provider is http` |
+| `MetricTemplate` `spec` | `self.provider != 'job' \|\| (has(self.job) && has(self.job.image) && size(self.job.image) > 0)` | `job.image is required when provider is job` |
+| `CanaryRollout` `spec` | `has(self.blueGreen) \|\| (has(self.steps) && size(self.steps) > 0)` | `steps is required unless spec.blueGreen is set` |
+| `CanaryRollout` `spec` | `!has(self.blueGreen) \|\| !has(self.steps) \|\| size(self.steps) == 0` | `spec.blueGreen and spec.steps are mutually exclusive` |
+| `spec.blueGreen` | `!has(self.autoPromotionSeconds) \|\| self.autoPromotionSeconds == 0 \|\| (has(self.autoPromotionEnabled) && self.autoPromotionEnabled)` | `autoPromotionSeconds requires autoPromotionEnabled` |
+| `ScoringSpec` | `!has(self.marginalScore) \|\| !has(self.passScore) \|\| self.marginalScore <= self.passScore` | `marginalScore must be <= passScore` |
+| `MetricTemplate` `spec` | `!has(self.statistical) \|\| (self.provider == 'prometheus' && has(self.prometheus) && has(self.prometheus.baselineQuery) && size(self.prometheus.baselineQuery) > 0)` | `statistical requires provider prometheus with prometheus.baselineQuery set` |
+| `MetricTemplate` `spec.statistical` | `!has(self.alpha) \|\| (double(self.alpha) > 0.0 && double(self.alpha) <= 0.5)` | `alpha must be in (0, 0.5]` |
 
-The mirror rule also accepts a `mirror` block that omits `enabled` (which defaults to `false`). The `MetricTemplate` rules point at the nested provider fields (`prometheus.query`, `http.url`, `job.image`) because that is where the schema stores them.
+Optional admission webhooks add defaults and reject conflicting rollouts that target the same Deployment or `HTTPRoute`. The mirror rule also accepts a `mirror` block that omits `enabled` (which defaults to `false`). The `MetricTemplate` rules point at the nested provider fields (`prometheus.query`, `http.url`, `job.image`) because that is where the schema stores them.
 
 ### Conversion webhook (optional)
 
@@ -610,23 +805,83 @@ spec:
 
 ## Testing & Local Development
 
+Building from source requires Go 1.27 or later (`go 1.27.0` in `go.mod`).
+
 ```bash
+make build                # build bin/manager
 make manifests generate   # regenerate deepcopy, CRDs, RBAC, and webhook manifests
 make lint                 # run golangci-lint
 make test                 # run unit + real envtest integration tests with -race
-go test ./internal/analysis -run=^$ -fuzz=^Fuzz -fuzztime=10s
-go test ./internal/webhook/v1alpha1 -run=^$ -fuzz=^Fuzz -fuzztime=10s
+go test ./internal/analysis -fuzz='^FuzzRenderTemplate$' -fuzztime=10s
+go test ./internal/analysis/stats -fuzz='^FuzzStatisticalTests$' -fuzztime=10s
+go test ./internal/webhook/v1alpha1 -fuzz='^FuzzCanaryRolloutWebhook$' -fuzztime=10s
 bash test/e2e/run-kind-e2e.sh  # run live kind e2e (Gateway API weights, Prometheus PromQL gating, crash recovery)
 ```
 
+`make manifests` writes CRDs to `config/crd/bases/`. After changing the API, copy the updated files to `deploy/helm/rolloutguard/crds/`:
+
+```bash
+cp config/crd/bases/*.yaml deploy/helm/rolloutguard/crds/
+```
+
+The test suite includes unit tests and `envtest` integration tests against a real kube-apiserver and etcd. The envtest cases cover canary promotion and rollback, CEL validation and API conversion, header routing and manual gates, mirroring and Job analysis, notifications and history, statistical analysis, weighted scoring, Blue-Green deployments, tracing, and the web UI.
+
+There are six fuzz targets:
+
+| Package | Fuzz targets |
+| --- | --- |
+| `internal/analysis` | `FuzzRenderTemplate`, `FuzzParsePrometheusValue`, `FuzzCheckThresholdsAndBaseline` |
+| `internal/analysis/stats` | `FuzzStatisticalTests` |
+| `internal/webhook/v1alpha1` | `FuzzCanaryRolloutWebhook`, `FuzzMetricTemplateWebhook` |
+
+Go's `-fuzz` flag runs one fuzz target at a time. Normal `go test` runs execute the seed inputs of all six.
+
+[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and on pushes to `main`:
+
+| CI job | What it checks |
+| --- | --- |
+| `golangci-lint` | Linting |
+| `vet & codegen drift` | `go vet`, builds of the manager and CLI, generated-code drift, and matching CRDs in `config/crd/bases` and the Helm chart |
+| `unit & envtest (-race)` | `go test -race ./...` with envtest assets |
+| `helm lint & template` | Helm linting, rendering of the default and HA configurations, and chart packaging |
+| `goreleaser & krew manifest` | GoReleaser configuration, snapshot CLI builds, and the Krew manifest |
+| `docker build` | Controller image and multi-arch build without QEMU |
+| `kind e2e` | Live end-to-end tests on a kind cluster |
+
 ### Live `kind` E2E Suite
+
+The script needs an existing `kind` cluster (set `KIND_CLUSTER_NAME`), plus Docker, Helm, Go, kubectl, and `jq`.
 
 `test/e2e/run-kind-e2e.sh` (CI job `kind e2e`) installs RolloutGuard from the Helm chart into a `kind` cluster together with the Gateway API `HTTPRoute` CRD and a live Prometheus (`test/e2e/prometheus.yaml`, 2s scrape interval) that scrapes the demo-app stable/canary pods and the RolloutGuard controller `/metrics`. A background traffic generator sends real HTTP requests to the canary Service.
 
 1. **Promotion + Gateway API weights + crash recovery (`v1 -> v2`):** the `CanaryRollout` uses `trafficRouting.httpRouteRef` and a `prometheus` `MetricTemplate` that computes the canary 5xx ratio from `demo_http_requests_total`. The suite verifies `HTTPRoute` backendRef weights shift through intermediate splits (e.g. `80/20`, `50/50`), deletes the controller pod while the rollout is `Analyzing`, waits for the replacement pod to become Ready and hold the leader lease, checks the rollout resumed from its persisted step, and verifies promotion to `Succeeded` with weights reset to `100/0` and canary replicas scaled to 0.
 2. **Live PromQL SLO rollback (`v2 -> v3-bad`):** the fault-injecting `v3-bad` canary returns HTTP 500s, Prometheus records the real 5xx spike, and the suite verifies the Prometheus SLO gate triggers automatic rollback to `Degraded`, restores `HTTPRoute` weights to `100/0`, scales the canary to 0, checks `kubectl-rolloutguard list`/`status`, and queries Prometheus for RolloutGuard's own controller metrics (`rolloutguard_rollbacks_total`, `rolloutguard_analysis_evaluations_total`).
 
+Blue-Green, weighted scoring, statistical analysis, mirroring, and the web UI are covered by unit and envtest tests rather than this CI e2e suite. The local [demo](#two-minute-local-demo) runs a Blue-Green walkthrough manually.
+
 On failure the script dumps controller logs, `CanaryRollout` status, `HTTPRoute` YAML, Prometheus targets/series, and traffic generator logs, and always removes the traffic generator on exit.
+
+## Releases
+
+All of the following has shipped. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+| Release | Date | Contents |
+| --- | --- | --- |
+| [v1.0.0](https://github.com/Kayd-06/rolloutguard/releases/tag/v1.0.0) | 2026-12-25 | Canary controller and CRDs (#1), Gateway API routing and SLO analysis (#2), Helm chart, admission webhooks, and leader election (#3), `kubectl` plugin (#4), demo app, kind e2e, and benchmarks (#5), live Prometheus e2e (#6), baseline SLO gates, Grafana dashboard, and fuzzing (#7), release engineering and terminal dashboard (#8), header routing and manual gates (#9), webhook alerts and revision history (#10), tracing and scale benchmark (#11), traffic mirroring and Job analysis (#12), CEL validation and `v1beta1` (#13), signed OCI Helm chart (#14) |
+| [v1.1.0](https://github.com/Kayd-06/rolloutguard/releases/tag/v1.1.0) | 2026-12-27 | Statistical canary analysis (#17) and the embedded read-only web UI (#18) |
+| [v1.2.0](https://github.com/Kayd-06/rolloutguard/releases/tag/v1.2.0) | 2026-12-27 | Blue-Green deployments (#20), weighted multi-metric scoring and `undo` (#21), one-command local kind demo (#22) |
+
+## Limitations
+
+- RolloutGuard manages `Deployment`s only and changes the image of one container per rollout. StatefulSets and DaemonSets are not supported.
+- Weighted traffic splitting, header routing, and mirroring require the Gateway API `HTTPRoute` CRD and a Gateway implementation that supports the features you use. Plain canary traffic without an `HTTPRoute` is split by replica counts, which only approximates the requested weight.
+- The controller is cluster-wide; the Helm chart has no option to restrict it to selected namespaces.
+- `MetricTemplate` `spec.interval` and `spec.failureLimit` are stored but not read by the controller. The controller evaluates analysis every 5 seconds, and `spec.analysis.failureLimit` on the `CanaryRollout` (or on the Blue-Green analysis configuration) determines when to roll back.
+- Changing `spec.canaryImage` starts a new cycle only when the rollout is `Succeeded` or `Degraded` and `spec.abort` is `false`. Clear an earlier abort manually or use `kubectl rolloutguard undo`, which clears it.
+- Without an `HTTPRoute`, Blue-Green switching requires stable Pods to have the label `rollout.kayd.dev/role: stable`.
+- Webhook notifications are best effort. The in-memory queue holds 1,024 deliveries; if it is full, new deliveries are dropped and counted as errors. Deliveries do not follow redirects.
+- The embedded web UI is read-only and has no built-in authentication. By default the metrics endpoint is plain HTTP.
+- The Krew file is a manifest template that has to be filled in for each release.
 
 ## License
 
