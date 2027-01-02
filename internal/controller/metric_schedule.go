@@ -109,6 +109,19 @@ func (r *CanaryRolloutReconciler) applyScheduledFailure(rollout *rolloutv1alpha1
 	return false, "", ""
 }
 
+// metricRollbackMessage describes a rollback caused by a metric-specific failure limit.
+// It returns an empty string for other rollbacks.
+func metricRollbackMessage(rollout *rolloutv1alpha1.CanaryRollout) string {
+	if rollout.Status.MetricAnalysis != nil {
+		for _, m := range rollout.Status.MetricAnalysis.Metrics {
+			if m.FailureLimit > 0 && m.ConsecutiveFailures >= m.FailureLimit {
+				return rollout.Status.LastAnalysisMessage
+			}
+		}
+	}
+	return ""
+}
+
 func (r *CanaryRolloutReconciler) reconcileScheduledCanaryFailure(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout, result AnalysisResult) (ctrl.Result, error) {
 	if result.Schedule.Skipped {
 		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil

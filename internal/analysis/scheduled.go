@@ -220,7 +220,7 @@ func (a *TemplateAnalyzer) EvaluateScheduled(ctx context.Context, rollout *rollo
 	exceeded := ""
 	for i, m := range state.Metrics {
 		if independent[i] && m.ConsecutiveFailures >= m.FailureLimit {
-			exceeded = fmt.Sprintf("template %s reached its failureLimit (%d/%d): %s", m.Name, m.ConsecutiveFailures, m.FailureLimit, m.Message)
+			exceeded = fmt.Sprintf("template %s (%s) reached its failureLimit (%d/%d): %s", m.Name, templates[i].Spec.Provider, m.ConsecutiveFailures, m.FailureLimit, m.Message)
 			sched.MetricLimitExceeded = true
 			break
 		}

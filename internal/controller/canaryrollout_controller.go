@@ -805,6 +805,9 @@ func (r *CanaryRolloutReconciler) reconcileRollingBack(
 
 	reason := "AnalysisFailed"
 	msg := fmt.Sprintf("Rolled back to stable image %s after %d failed checks", rollout.Status.StableImage, rollout.Status.FailedChecks)
+	if metric := metricRollbackMessage(rollout); metric != "" {
+		msg = fmt.Sprintf("Rolled back to stable image %s: %s", rollout.Status.StableImage, metric)
+	}
 	outcome := rolloutv1alpha1.OutcomeRolledBack
 	notifyEvent := rolloutv1alpha1.EventRolloutRolledBack
 	if rollout.Spec.Abort {
@@ -1032,9 +1035,10 @@ func copyStringMap(in map[string]string) map[string]string {
 }
 
 func (r *CanaryRolloutReconciler) updateStatus(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (ctrl.Result, error) {
+	// Keep per-metric state while rolling back so the completion message can name the metric.
 	switch rollout.Status.Phase {
 	case rolloutv1alpha1.PhaseInitializing, rolloutv1alpha1.PhaseProgressing, rolloutv1alpha1.PhasePromoting,
-		rolloutv1alpha1.PhaseRollingBack, rolloutv1alpha1.PhaseSucceeded, rolloutv1alpha1.PhaseDegraded:
+		rolloutv1alpha1.PhaseSucceeded, rolloutv1alpha1.PhaseDegraded:
 		rollout.Status.MetricAnalysis = nil
 	}
 	if rollout.Status.Phase != "" {

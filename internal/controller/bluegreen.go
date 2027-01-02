@@ -979,6 +979,13 @@ func (r *CanaryRolloutReconciler) bgRollingBack(ctx context.Context, rollout *ro
 	if wasCutOver {
 		msg = fmt.Sprintf("Switched live traffic back to the warm previous revision %s after %d failed post-promotion checks", rollout.Status.StableImage, rollout.Status.FailedChecks)
 	}
+	if metric := metricRollbackMessage(rollout); metric != "" {
+		if wasCutOver {
+			msg = fmt.Sprintf("Switched live traffic back to the warm previous revision %s: %s", rollout.Status.StableImage, metric)
+		} else {
+			msg = fmt.Sprintf("Rolled back to active image %s: %s; live traffic is on the active revision", rollout.Status.StableImage, metric)
+		}
+	}
 	outcome := rolloutv1alpha1.OutcomeRolledBack
 	notifyEvent := rolloutv1alpha1.EventRolloutRolledBack
 	if rollout.Spec.Abort {
