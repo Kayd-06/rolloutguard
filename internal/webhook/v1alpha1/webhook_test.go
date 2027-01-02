@@ -214,11 +214,11 @@ func TestAdmissionWebhooksEnvtest(t *testing.T) {
 		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "defaults-http", Namespace: "default"}, &persistedMT); err != nil {
 			t.Fatalf("get persisted MetricTemplate: %v", err)
 		}
-		if persistedMT.Spec.FailureLimit != 3 {
-			t.Fatalf("defaulted MetricTemplate FailureLimit = %d, want 3", persistedMT.Spec.FailureLimit)
+		if persistedMT.Spec.FailureLimit != 0 {
+			t.Fatalf("unspecified MetricTemplate FailureLimit = %d, want 0", persistedMT.Spec.FailureLimit)
 		}
-		if persistedMT.Spec.Interval == nil || persistedMT.Spec.Interval.Duration != 30*time.Second {
-			t.Fatalf("defaulted Interval = %v, want 30s", persistedMT.Spec.Interval)
+		if persistedMT.Spec.Interval != nil {
+			t.Fatalf("unspecified Interval = %v, want unset", persistedMT.Spec.Interval)
 		}
 		if persistedMT.Spec.HTTP.Method != "GET" || persistedMT.Spec.HTTP.ExpectedStatus != 200 ||
 			persistedMT.Spec.HTTP.Timeout == nil || persistedMT.Spec.HTTP.Timeout.Duration != 5*time.Second {

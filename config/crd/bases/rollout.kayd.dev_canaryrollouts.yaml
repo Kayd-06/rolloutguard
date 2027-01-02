@@ -954,6 +954,100 @@ spec:
                     description: Verdict is Pass, Fail, or Inconclusive.
                     type: string
                 type: object
+              metricAnalysis:
+                description: |-
+                  MetricAnalysis records the last evaluated result and consecutive failures of each
+                  MetricTemplate in the current analysis stage. It is used when at least one referenced
+                  MetricTemplate sets spec.interval or spec.failureLimit.
+                properties:
+                  metrics:
+                    description: Metrics contains one entry per analysis template
+                      reference, in the same order.
+                    items:
+                      description: MetricCheckStatus stores the latest result and
+                        failure count for one MetricTemplate reference.
+                      properties:
+                        consecutiveFailures:
+                          description: ConsecutiveFailures counts consecutive failed
+                            evaluations for a metric with its own failureLimit.
+                          format: int32
+                          type: integer
+                        failureLimit:
+                          description: FailureLimit is the metric's independent failure
+                            limit. Zero means the rollout-level limit applies.
+                          format: int32
+                          type: integer
+                        lastEvaluatedAt:
+                          description: LastEvaluatedAt is when this metric was last
+                            evaluated.
+                          format: date-time
+                          type: string
+                        message:
+                          type: string
+                        name:
+                          type: string
+                        namespace:
+                          type: string
+                        outcome:
+                          description: Outcome is Pass, Fail, Inconclusive, or Pending.
+                          type: string
+                        statistical:
+                          description: StatisticalAnalysisResult records the outcome
+                            of a statistical canary analysis evaluation.
+                          properties:
+                            baselineSamples:
+                              description: BaselineSamples is the number of finite
+                                baseline samples compared.
+                              format: int32
+                              type: integer
+                            canarySamples:
+                              description: CanarySamples is the number of finite canary
+                                samples compared.
+                              format: int32
+                              type: integer
+                            direction:
+                              description: Direction is the tested direction (lowerIsBetter,
+                                higherIsBetter, or twoSided).
+                              type: string
+                            effectSize:
+                              description: |-
+                                EffectSize is Cliff's delta (mannWhitneyU) or Cohen's d (welchT), formatted as a decimal string.
+                                Positive means the canary tends to be higher than the baseline.
+                              type: string
+                            method:
+                              description: Method is the hypothesis test used (mannWhitneyU
+                                or welchT).
+                              type: string
+                            pValue:
+                              description: PValue is the p-value of the test, formatted
+                                as a decimal string.
+                              type: string
+                            template:
+                              description: Template is the MetricTemplate that produced
+                                this result.
+                              type: string
+                            verdict:
+                              description: Verdict is Pass, Fail, or Inconclusive.
+                              type: string
+                          type: object
+                        templateGeneration:
+                          format: int64
+                          type: integer
+                        templateUID:
+                          type: string
+                      required:
+                      - lastEvaluatedAt
+                      - name
+                      - outcome
+                      type: object
+                    type: array
+                  scope:
+                    description: Scope identifies the rollout cycle, step, and analysis
+                      stage.
+                    type: string
+                required:
+                - scope
+                type: object
               observedGeneration:
                 description: ObservedGeneration reflects the generation of the most
                   recently observed CanaryRollout spec.
@@ -1926,6 +2020,100 @@ spec:
                   verdict:
                     description: Verdict is Pass, Fail, or Inconclusive.
                     type: string
+                type: object
+              metricAnalysis:
+                description: |-
+                  MetricAnalysis records the last evaluated result and consecutive failures of each
+                  MetricTemplate in the current analysis stage. It is used when at least one referenced
+                  MetricTemplate sets spec.interval or spec.failureLimit.
+                properties:
+                  metrics:
+                    description: Metrics contains one entry per analysis template
+                      reference, in the same order.
+                    items:
+                      description: MetricCheckStatus stores the latest result and
+                        failure count for one MetricTemplate reference.
+                      properties:
+                        consecutiveFailures:
+                          description: ConsecutiveFailures counts consecutive failed
+                            evaluations for a metric with its own failureLimit.
+                          format: int32
+                          type: integer
+                        failureLimit:
+                          description: FailureLimit is the metric's independent failure
+                            limit. Zero means the rollout-level limit applies.
+                          format: int32
+                          type: integer
+                        lastEvaluatedAt:
+                          description: LastEvaluatedAt is when this metric was last
+                            evaluated.
+                          format: date-time
+                          type: string
+                        message:
+                          type: string
+                        name:
+                          type: string
+                        namespace:
+                          type: string
+                        outcome:
+                          description: Outcome is Pass, Fail, Inconclusive, or Pending.
+                          type: string
+                        statistical:
+                          description: StatisticalAnalysisResult records the outcome
+                            of a statistical canary analysis evaluation.
+                          properties:
+                            baselineSamples:
+                              description: BaselineSamples is the number of finite
+                                baseline samples compared.
+                              format: int32
+                              type: integer
+                            canarySamples:
+                              description: CanarySamples is the number of finite canary
+                                samples compared.
+                              format: int32
+                              type: integer
+                            direction:
+                              description: Direction is the tested direction (lowerIsBetter,
+                                higherIsBetter, or twoSided).
+                              type: string
+                            effectSize:
+                              description: |-
+                                EffectSize is Cliff's delta (mannWhitneyU) or Cohen's d (welchT), formatted as a decimal string.
+                                Positive means the canary tends to be higher than the baseline.
+                              type: string
+                            method:
+                              description: Method is the hypothesis test used (mannWhitneyU
+                                or welchT).
+                              type: string
+                            pValue:
+                              description: PValue is the p-value of the test, formatted
+                                as a decimal string.
+                              type: string
+                            template:
+                              description: Template is the MetricTemplate that produced
+                                this result.
+                              type: string
+                            verdict:
+                              description: Verdict is Pass, Fail, or Inconclusive.
+                              type: string
+                          type: object
+                        templateGeneration:
+                          format: int64
+                          type: integer
+                        templateUID:
+                          type: string
+                      required:
+                      - lastEvaluatedAt
+                      - name
+                      - outcome
+                      type: object
+                    type: array
+                  scope:
+                    description: Scope identifies the rollout cycle, step, and analysis
+                      stage.
+                    type: string
+                required:
+                - scope
                 type: object
               observedGeneration:
                 description: ObservedGeneration reflects the generation of the most

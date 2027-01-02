@@ -480,7 +480,7 @@ kubectl patch canaryrollout demo-app -n "$NAMESPACE" --type=merge -p '{
     "canaryImage": "rolloutguard-demo:v3-bad",
     "analysis": {
       "templates": [{"name": "demo-prometheus-error-rate"}],
-      "failureLimit": 2
+      "failureLimit": 5
     }
   }
 }'
@@ -518,7 +518,10 @@ failed_checks="$(kubectl get canaryrollout demo-app -n "$NAMESPACE" -o jsonpath=
 log "Rollback analysis message: $final_msg (failedChecks=$failed_checks)"
 [[ "$final_msg" == *"demo-prometheus-error-rate (prometheus)"* ]] \
   || fail "rollback was not attributed to the Prometheus MetricTemplate: $final_msg"
-[ "${failed_checks:-0}" -ge 2 ] || fail "failedChecks = $failed_checks, want >= 2"
+# The MetricTemplate failureLimit is 2, lower than the rollout-level limit of 5.
+[[ "$final_msg" == *"reached its failureLimit (2/2)"* ]] \
+  || fail "rollback was not triggered by the MetricTemplate failureLimit: $final_msg"
+[ "${failed_checks:-0}" -eq 0 ] || fail "failedChecks = $failed_checks, want 0 (metric-level failures are counted separately)"
 
 log "HTTPRoute weight transitions observed during Test 2: ${!SEEN_WEIGHTS_2[*]}"
 assert_route_weights "100/0"

@@ -53,7 +53,7 @@ stateDiagram-v2
     Progressing --> Analyzing: Apply Step Weight
     Analyzing --> Progressing: SLO Passed & Soak Complete (Next Step)
     Analyzing --> Promoting: Final Step Passed
-    Analyzing --> RollingBack: FailedChecks >= FailureLimit
+    Analyzing --> RollingBack: Failure Limit Reached
     Progressing --> RollingBack: Manual Abort
     Analyzing --> RollingBack: Manual Abort
     Initializing --> RollingBack: Manual Abort
@@ -253,7 +253,7 @@ Both CRDs are namespaced. `CanaryRollout` has the short names `cr` and `rollout`
 | `notifications.webhooks` | [Webhook alerts](#signed-webhook-alerts--rollout-revision-history) for lifecycle events. |
 | `revisionHistoryLimit` | Number of terminal cycles kept in `status.history`, from 1 to 50 (default 10). |
 
-Each `analysis.templates` entry has a `name`, an optional `namespace` (defaults to the rollout's namespace), and optional `weight` and `critical` settings for weighted scoring. The controller rolls back when the number of failed analyses reaches `analysis.failureLimit`. If that field is unset, the admission webhook defaults it to 3 when templates are configured; without the webhook, the controller uses 1. When `inconclusiveLimit` is omitted or 0, inconclusive results count as failures.
+Each `analysis.templates` entry has a `name`, an optional `namespace` (defaults to the rollout's namespace), and optional `weight` and `critical` settings for weighted scoring. For metrics that do not set their own failure limit, the controller rolls back when the cumulative number of failed analyses reaches `analysis.failureLimit`. See [Metric intervals and failure limits](#metric-intervals-and-failure-limits). If that field is unset, the admission webhook defaults it to 3 when templates are configured; without the webhook, the controller uses 1. When `inconclusiveLimit` is omitted or 0, inconclusive results count as failures.
 
 The admission webhook also sets a `30s` pause on intermediate canary steps that omit `pause` and do not use `manualGate`. Without that default, a step with no pause or a zero pause advances as soon as its analysis passes.
 
@@ -267,7 +267,21 @@ The admission webhook also sets a `30s` pause on intermediate canary steps that 
 | `job` | `image`, `command`, `args`, `env`, `serviceAccountName`, and the Job limits described [below](#gateway-api-traffic-mirroring--kubernetes-job-analysis). |
 | `successCondition` | Decimal strings: inclusive `minValue` and `maxValue`; for Prometheus baseline comparisons, `maxDelta` (`canary - baseline`) and `maxRatio` (`canary <= baseline * maxRatio`). For HTTP probes, the thresholds apply to latency in milliseconds. |
 | `statistical` | Optional [statistical analysis](#statistical-canary-analysis-mann-whitney-u--welchs-t-test) for Prometheus. |
-| `interval`, `failureLimit` | Accepted by the API and defaulted by the admission webhook to `30s` and `3`, but the controller currently does not use them. See [Limitations](#limitations). |
+| `interval` | Optional positive duration between evaluations of this metric, such as `20s`. If omitted, the controller uses `5s`. |
+| `failureLimit` | Optional integer, at least 1. Number of consecutive failures of this metric that trigger a rollback. If omitted, failures count toward the rollout's `analysis.failureLimit`. |
+
+##### Metric intervals and failure limits
+
+These settings apply to canary analysis and to Blue-Green pre-promotion and post-promotion analysis. Both fields are optional, and neither the CRD nor the admission webhook writes a default into the `MetricTemplate`.
+
+- **Timing:** Each metric is evaluated when analysis starts and again once its own `interval` has elapsed. The controller requeues for the earliest interval among the referenced metrics, or sooner if a soak period or scale-down delay ends. A reconciliation triggered earlier by another event reuses the last result. Reusing a cached result does not increment failure counters. At the end of a soak period, the latest result is used if that metric is not yet due.
+- **Metric-level failure limit:** If a `MetricTemplate` sets `failureLimit`, it overrides the rollout-level limit for that metric and can be lower or higher. When the metric reaches that many consecutive failed evaluations, the controller rolls back. A successful evaluation resets that metric's counter. These failures do not increment the rollout's `status.failedChecks`.
+- **Rollout-level failure limit:** Failures from metrics without their own `failureLimit` count toward the cumulative `analysis.failureLimit` of the `CanaryRollout`, or of the corresponding Blue-Green analysis configuration. The controller adds at most one rollout-level failure per fresh analysis. The rollout fails as soon as either an individual metric reaches its own limit or the shared counter reaches the rollout-level limit. For example, with a rollout limit of 2, a metric with `failureLimit: 4` can fail three times in a row without rolling back and rolls back on the fourth consecutive failure.
+- **Inconclusive and pending checks:** When `inconclusiveLimit` is greater than 0, inconclusive results count separately against that rollout-level limit and leave the metric's consecutive failure count unchanged. Otherwise they count as failures. Pending Jobs change neither counter.
+- **Weighted scoring:** Each metric still contributes its latest result to the weighted score. A metric's own `failureLimit` applies only when its reference is marked `critical: true`. Non-critical metrics follow the existing aggregate scoring rules.
+- **Persisted state:** When any referenced metric sets an interval or a failure limit, the controller evaluates every referenced metric on its schedule and stores the latest results in `status.metricAnalysis`, so timing and counters survive a controller restart. State resets when the step or analysis stage changes or the template is edited or recreated. If metrics set only `failureLimit` and none sets `interval`, every reconciliation still evaluates the metrics, as before. If no referenced metric sets either field, the controller keeps its previous behavior: it rechecks every 5 seconds, stops at the first failing metric unless weighted scoring is enabled, and uses the rollout-level failure limit.
+
+**Upgrading:** In v1.2.0 and earlier, the admission webhook wrote `interval: 30s` and `failureLimit: 3` into `MetricTemplate` objects that omitted them, but the controller ignored those fields. The controller now honors any stored value and cannot distinguish those former defaults from values set explicitly. Before upgrading, update the CRDs and review existing `MetricTemplate` resources. Remove `spec.interval` and `spec.failureLimit` from templates that should keep the previous behavior.
 
 Prometheus queries and HTTP probe URLs support the Go template variables `{{.Namespace}}`, `{{.RolloutName}}`, `{{.TargetDeployment}}`, `{{.CanaryDeployment}}`, `{{.StableImage}}`, and `{{.CanaryImage}}`, as well as the Job template variables listed below.
 
@@ -765,6 +779,7 @@ Both versions carry `x-kubernetes-validations` rules, so the kube-apiserver enfo
 | `spec.blueGreen` | `!has(self.autoPromotionSeconds) \|\| self.autoPromotionSeconds == 0 \|\| (has(self.autoPromotionEnabled) && self.autoPromotionEnabled)` | `autoPromotionSeconds requires autoPromotionEnabled` |
 | `ScoringSpec` | `!has(self.marginalScore) \|\| !has(self.passScore) \|\| self.marginalScore <= self.passScore` | `marginalScore must be <= passScore` |
 | `MetricTemplate` `spec` | `!has(self.statistical) \|\| (self.provider == 'prometheus' && has(self.prometheus) && has(self.prometheus.baselineQuery) && size(self.prometheus.baselineQuery) > 0)` | `statistical requires provider prometheus with prometheus.baselineQuery set` |
+| `MetricTemplate` `spec.interval` | `duration(self) > duration('0s')` | `interval must be a positive duration` |
 | `MetricTemplate` `spec.statistical` | `!has(self.alpha) \|\| (double(self.alpha) > 0.0 && double(self.alpha) <= 0.5)` | `alpha must be in (0, 0.5]` |
 
 Optional admission webhooks add defaults and reject conflicting rollouts that target the same Deployment or `HTTPRoute`. The mirror rule also accepts a `mirror` block that omits `enabled` (which defaults to `false`). The `MetricTemplate` rules point at the nested provider fields (`prometheus.query`, `http.url`, `job.image`) because that is where the schema stores them.
@@ -876,7 +891,6 @@ All of the following has shipped. See [CHANGELOG.md](CHANGELOG.md) for details.
 - RolloutGuard manages `Deployment`s only and changes the image of one container per rollout. StatefulSets and DaemonSets are not supported.
 - Weighted traffic splitting, header routing, and mirroring require the Gateway API `HTTPRoute` CRD and a Gateway implementation that supports the features you use. Plain canary traffic without an `HTTPRoute` is split by replica counts, which only approximates the requested weight.
 - The controller is cluster-wide; the Helm chart has no option to restrict it to selected namespaces.
-- `MetricTemplate` `spec.interval` and `spec.failureLimit` are stored but not read by the controller. The controller evaluates analysis every 5 seconds, and `spec.analysis.failureLimit` on the `CanaryRollout` (or on the Blue-Green analysis configuration) determines when to roll back.
 - Changing `spec.canaryImage` starts a new cycle only when the rollout is `Succeeded` or `Degraded` and `spec.abort` is `false`. Clear an earlier abort manually or use `kubectl rolloutguard undo`, which clears it.
 - Without an `HTTPRoute`, Blue-Green switching requires stable Pods to have the label `rollout.kayd.dev/role: stable`.
 - Webhook notifications are best effort. The in-memory queue holds 1,024 deliveries; if it is full, new deliveries are dropped and counted as errors. Deliveries do not follow redirects.

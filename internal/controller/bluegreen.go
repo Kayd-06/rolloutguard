@@ -637,13 +637,6 @@ func (r *CanaryRolloutReconciler) bgDecidePromotion(ctx context.Context, rollout
 	return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 }
 
-// evaluateBGAnalysis evaluates the given analysis configuration with the existing analyzer stack.
-func (r *CanaryRolloutReconciler) evaluateBGAnalysis(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout, cfg *rolloutv1alpha1.AnalysisSpec) (AnalysisResult, error) {
-	clone := rollout.DeepCopy()
-	clone.Spec.Analysis = cfg
-	return r.analyzer().Evaluate(ctx, clone)
-}
-
 func analysisFailureLimit(cfg *rolloutv1alpha1.AnalysisSpec) int32 {
 	if cfg != nil && cfg.FailureLimit > 0 {
 		return cfg.FailureLimit
@@ -660,10 +653,28 @@ func analysisInconclusiveLimit(cfg *rolloutv1alpha1.AnalysisSpec) int32 {
 
 // bgAnalysisOutcome classifies one evaluation: "pass", "fail", or "retry".
 func (r *CanaryRolloutReconciler) bgAnalysisOutcome(rollout *rolloutv1alpha1.CanaryRollout, cfg *rolloutv1alpha1.AnalysisSpec, result AnalysisResult, stage string) string {
+	if result.Schedule != nil {
+		if result.Schedule.Skipped {
+			if result.Passed {
+				return "pass"
+			}
+			return "cached"
+		}
+	}
 	rollout.Status.LastAnalysisMessage = result.Message
 	rollout.Status.LastStatisticalAnalysis = statisticalStatus(result.Statistical)
 	r.recordAnalysisScore(rollout, result)
 	if result.Pending {
+		return "retry"
+	}
+	if result.Schedule != nil {
+		if result.Passed {
+			return "pass"
+		}
+		rollback, _, _ := r.applyScheduledFailure(rollout, result, analysisFailureLimit(cfg), analysisInconclusiveLimit(cfg), stage+":")
+		if rollback {
+			return "fail"
+		}
 		return "retry"
 	}
 	if result.Inconclusive && analysisInconclusiveLimit(cfg) > 0 {
@@ -707,12 +718,14 @@ func (r *CanaryRolloutReconciler) bgPrePromotionAnalysis(ctx context.Context, ro
 	}
 
 	cfg := rollout.Spec.BlueGreen.PrePromotionAnalysis
-	result, err := r.evaluateBGAnalysis(ctx, rollout, cfg)
+	result, err := r.evaluateConfiguredAnalysis(ctx, rollout, cfg, "bluegreen-pre")
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("evaluate pre-promotion analysis for %s/%s: %w", rollout.Namespace, rollout.Name, err)
 	}
 	rollout.Status.ObservedGeneration = rollout.Generation
 	switch r.bgAnalysisOutcome(rollout, cfg, result, "Pre-promotion analysis") {
+	case "cached":
+		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
 	case "fail":
 		clearManualGate(rollout, "RollbackTriggered", "Pre-promotion analysis failed; rolling back")
 		rollout.Status.Phase = rolloutv1alpha1.PhaseRollingBack
@@ -728,7 +741,7 @@ func (r *CanaryRolloutReconciler) bgPrePromotionAnalysis(ctx context.Context, ro
 		if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
 			return res, uerr
 		}
-		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
 	}
 	r.recordEvent(rollout, corev1.EventTypeNormal, "PrePromotionAnalysisPassed", result.Message)
 	return r.bgDecidePromotion(ctx, rollout)
@@ -795,8 +808,9 @@ func (r *CanaryRolloutReconciler) bgScaleDownDelay(ctx context.Context, rollout 
 		return r.bgIsolationFailure(ctx, rollout, err)
 	}
 
+	var postResult *AnalysisResult
 	if cfg := rollout.Spec.BlueGreen.PostPromotionAnalysis; cfg != nil && len(cfg.Templates) > 0 {
-		result, err := r.evaluateBGAnalysis(ctx, rollout, cfg)
+		result, err := r.evaluateConfiguredAnalysis(ctx, rollout, cfg, "bluegreen-post")
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("evaluate post-promotion analysis for %s/%s: %w", rollout.Namespace, rollout.Name, err)
 		}
@@ -816,14 +830,29 @@ func (r *CanaryRolloutReconciler) bgScaleDownDelay(ctx context.Context, rollout 
 			if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
 				return res, uerr
 			}
-			return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+			return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
+		case "cached":
+			return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
 		}
 		// Passed: still honour the scale-down delay, then re-check on the next pass.
+		postResult = &result
 	}
 
 	st := bgStatus(rollout)
 	if st.ScaleDownAt != nil {
 		if remaining := st.ScaleDownAt.Sub(r.now()); remaining > 0 {
+			if postResult != nil && postResult.Schedule != nil {
+				if !postResult.Schedule.Skipped {
+					if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+						return res, uerr
+					}
+				}
+				if postResult.Schedule.Timed {
+					if next := r.nextAnalysisCheck(*postResult); next < remaining {
+						remaining = next
+					}
+				}
+			}
 			return ctrl.Result{RequeueAfter: remaining}, nil
 		}
 	}
@@ -949,6 +978,13 @@ func (r *CanaryRolloutReconciler) bgRollingBack(ctx context.Context, rollout *ro
 	msg := fmt.Sprintf("Rolled back to active image %s after %d failed checks; live traffic is on the active revision", rollout.Status.StableImage, rollout.Status.FailedChecks)
 	if wasCutOver {
 		msg = fmt.Sprintf("Switched live traffic back to the warm previous revision %s after %d failed post-promotion checks", rollout.Status.StableImage, rollout.Status.FailedChecks)
+	}
+	if metric := metricRollbackMessage(rollout); metric != "" {
+		if wasCutOver {
+			msg = fmt.Sprintf("Switched live traffic back to the warm previous revision %s: %s", rollout.Status.StableImage, metric)
+		} else {
+			msg = fmt.Sprintf("Rolled back to active image %s: %s; live traffic is on the active revision", rollout.Status.StableImage, metric)
+		}
 	}
 	outcome := rolloutv1alpha1.OutcomeRolledBack
 	notifyEvent := rolloutv1alpha1.EventRolloutRolledBack
