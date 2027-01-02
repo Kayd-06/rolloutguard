@@ -55,8 +55,10 @@ spec:
             description: MetricTemplateSpec defines a reusable SLO metric check template.
             properties:
               failureLimit:
-                description: FailureLimit specifies how many consecutive failures
-                  are tolerated before failing the check.
+                description: |-
+                  FailureLimit is the number of consecutive failed evaluations of this metric that trigger a rollback.
+                  It overrides the CanaryRollout analysis failureLimit for this metric. When omitted, failures count
+                  toward the CanaryRollout analysis failureLimit. With weighted scoring, it applies only to critical metrics.
                 format: int32
                 minimum: 1
                 type: integer
@@ -86,9 +88,13 @@ spec:
                 - url
                 type: object
               interval:
-                description: Interval specifies how frequently to evaluate this metric
-                  during analysis.
+                description: |-
+                  Interval specifies the minimum time between evaluations of this metric during analysis.
+                  Must be a positive duration. When omitted, the controller uses its default of 5 seconds.
                 type: string
+                x-kubernetes-validations:
+                - message: interval must be a positive duration
+                  rule: duration(self) > duration('0s')
               job:
                 description: |-
                   Job configures the Kubernetes Job analysis provider when Provider is "job".
@@ -345,8 +351,10 @@ spec:
             description: MetricTemplateSpec defines a reusable SLO metric check template.
             properties:
               failureLimit:
-                description: FailureLimit specifies how many consecutive failures
-                  are tolerated before failing the check.
+                description: |-
+                  FailureLimit is the number of consecutive failed evaluations of this metric that trigger a rollback.
+                  It overrides the CanaryRollout analysis failureLimit for this metric. When omitted, failures count
+                  toward the CanaryRollout analysis failureLimit. With weighted scoring, it applies only to critical metrics.
                 format: int32
                 minimum: 1
                 type: integer
@@ -376,9 +384,13 @@ spec:
                 - url
                 type: object
               interval:
-                description: Interval specifies how frequently to evaluate this metric
-                  during analysis.
+                description: |-
+                  Interval specifies the minimum time between evaluations of this metric during analysis.
+                  Must be a positive duration. When omitted, the controller uses its default of 5 seconds.
                 type: string
+                x-kubernetes-validations:
+                - message: interval must be a positive duration
+                  rule: duration(self) > duration('0s')
               job:
                 description: |-
                   Job configures the Kubernetes Job analysis provider when Provider is "job".

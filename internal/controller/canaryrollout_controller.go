@@ -549,14 +549,19 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		return ctrl.Result{RequeueAfter: shortRequeueDelay}, nil
 	}
 
-	result, err := r.analyzer().Evaluate(ctx, rollout)
+	result, err := r.evaluateConfiguredAnalysis(ctx, rollout, rollout.Spec.Analysis, "canary")
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("evaluate analysis for %s/%s: %w", rollout.Namespace, rollout.Name, err)
 	}
+	if result.Schedule != nil && result.Schedule.Skipped && !result.Passed {
+		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
+	}
 
-	rollout.Status.LastAnalysisMessage = result.Message
-	rollout.Status.LastStatisticalAnalysis = statisticalStatus(result.Statistical)
-	r.recordAnalysisScore(rollout, result)
+	if result.Schedule == nil || !result.Schedule.Skipped {
+		rollout.Status.LastAnalysisMessage = result.Message
+		rollout.Status.LastStatisticalAnalysis = statisticalStatus(result.Statistical)
+		r.recordAnalysisScore(rollout, result)
+	}
 
 	// Asynchronous checks (Kubernetes Job analysis) still running: stay on this step and poll again
 	// after analysisInterval without counting a failure or an inconclusive check.
@@ -567,7 +572,11 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
 			return res, uerr
 		}
-		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
+	}
+
+	if result.Schedule != nil && !result.Passed {
+		return r.reconcileScheduledCanaryFailure(ctx, rollout, result)
 	}
 
 	if result.Inconclusive && InconclusiveLimitFor(rollout) > 0 {
@@ -595,7 +604,7 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
 			return res, uerr
 		}
-		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
 	}
 
 	if !result.Passed {
@@ -623,7 +632,7 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
 			return res, uerr
 		}
-		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+		return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
 	}
 
 	step := rollout.Spec.Steps[rollout.Status.CurrentStepIndex]
@@ -631,11 +640,24 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 		elapsed := r.now().Sub(rollout.Status.StepStartedAt.Time)
 		if elapsed < step.Pause.Duration {
 			remaining := step.Pause.Duration - elapsed
+			if result.Schedule != nil {
+				if !result.Schedule.Skipped {
+					if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+						return res, uerr
+					}
+				}
+				if result.Schedule.Timed {
+					if next := r.nextAnalysisCheck(result); next < remaining {
+						remaining = next
+					}
+				}
+			}
 			return ctrl.Result{RequeueAfter: remaining}, nil
 		}
 	}
 
 	if step.ManualGate {
+		saveScheduledCheck := result.Schedule != nil && !result.Schedule.Skipped && rollout.Status.WaitingForApproval
 		if !rollout.Status.WaitingForApproval {
 			rollout.Status.WaitingForApproval = true
 			rollout.Status.ObservedGeneration = rollout.Generation
@@ -654,7 +676,12 @@ func (r *CanaryRolloutReconciler) reconcileAnalyzing(
 			}
 		}
 		if rollout.Spec.Analysis != nil && len(rollout.Spec.Analysis.Templates) > 0 {
-			return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+			if saveScheduledCheck {
+				if res, uerr := r.updateStatus(ctx, rollout); uerr != nil || res.RequeueAfter > 0 {
+					return res, uerr
+				}
+			}
+			return ctrl.Result{RequeueAfter: r.nextAnalysisCheck(result)}, nil
 		}
 		return ctrl.Result{}, nil
 	}
@@ -1005,6 +1032,11 @@ func copyStringMap(in map[string]string) map[string]string {
 }
 
 func (r *CanaryRolloutReconciler) updateStatus(ctx context.Context, rollout *rolloutv1alpha1.CanaryRollout) (ctrl.Result, error) {
+	switch rollout.Status.Phase {
+	case rolloutv1alpha1.PhaseInitializing, rolloutv1alpha1.PhaseProgressing, rolloutv1alpha1.PhasePromoting,
+		rolloutv1alpha1.PhaseRollingBack, rolloutv1alpha1.PhaseSucceeded, rolloutv1alpha1.PhaseDegraded:
+		rollout.Status.MetricAnalysis = nil
+	}
 	if rollout.Status.Phase != "" {
 		metrics.SetRolloutPhase(rollout.Namespace, rollout.Name, rollout.Status.Phase)
 	}

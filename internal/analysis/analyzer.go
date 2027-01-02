@@ -85,6 +85,8 @@ type Result struct {
 	// Score holds the weighted multi-metric score when the evaluated analysis configuration
 	// sets scoring (nil otherwise).
 	Score *ScoreResult
+	// Schedule is set when the evaluation uses per-metric intervals or failure limits.
+	Schedule *ScheduleResult
 }
 
 // TemplateVars holds values substituted into MetricTemplate queries and URLs.

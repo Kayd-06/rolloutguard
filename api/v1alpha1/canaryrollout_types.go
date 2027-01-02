@@ -545,6 +545,12 @@ type CanaryRolloutStatus struct {
 	// +optional
 	BlueGreen *BlueGreenStatus `json:"blueGreen,omitempty"`
 
+	// MetricAnalysis records the last evaluated result and consecutive failures of each
+	// MetricTemplate in the current analysis stage. It is used when at least one referenced
+	// MetricTemplate sets spec.interval or spec.failureLimit.
+	// +optional
+	MetricAnalysis *MetricAnalysisStatus `json:"metricAnalysis,omitempty"`
+
 	// Conditions represent the latest available observations of the rollout's state.
 	// +listType=map
 	// +listMapKey=type
@@ -740,4 +746,38 @@ type BlueGreenStatus struct {
 	// ScaleDownAt is the earliest time the previous active revision may be scaled down.
 	// +optional
 	ScaleDownAt *metav1.Time `json:"scaleDownAt,omitempty"`
+}
+
+// MetricAnalysisStatus stores per-template analysis state for one rollout stage.
+type MetricAnalysisStatus struct {
+	// Scope identifies the rollout cycle, step, and analysis stage.
+	Scope string `json:"scope"`
+	// Metrics contains one entry per analysis template reference, in the same order.
+	// +optional
+	Metrics []MetricCheckStatus `json:"metrics,omitempty"`
+}
+
+// MetricCheckStatus stores the latest result and failure count for one MetricTemplate reference.
+type MetricCheckStatus struct {
+	Name string `json:"name"`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// +optional
+	TemplateUID string `json:"templateUID,omitempty"`
+	// +optional
+	TemplateGeneration int64 `json:"templateGeneration,omitempty"`
+	// LastEvaluatedAt is when this metric was last evaluated.
+	LastEvaluatedAt metav1.MicroTime `json:"lastEvaluatedAt"`
+	// Outcome is Pass, Fail, Inconclusive, or Pending.
+	Outcome string `json:"outcome"`
+	// +optional
+	Message string `json:"message,omitempty"`
+	// ConsecutiveFailures counts consecutive failed evaluations for a metric with its own failureLimit.
+	// +optional
+	ConsecutiveFailures int32 `json:"consecutiveFailures,omitempty"`
+	// FailureLimit is the metric's independent failure limit. Zero means the rollout-level limit applies.
+	// +optional
+	FailureLimit int32 `json:"failureLimit,omitempty"`
+	// +optional
+	Statistical *StatisticalAnalysisResult `json:"statistical,omitempty"`
 }

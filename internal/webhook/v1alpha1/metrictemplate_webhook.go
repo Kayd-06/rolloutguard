@@ -39,9 +39,7 @@ import (
 )
 
 const (
-	defaultMetricFailureLimit = int32(3)
-	defaultMetricInterval     = 30 * time.Second
-	defaultHTTPProbeTimeout   = 5 * time.Second
+	defaultHTTPProbeTimeout = 5 * time.Second
 
 	defaultJobBackoffLimit            = int32(0)
 	maxJobBackoffLimit                = int32(6)
@@ -64,19 +62,15 @@ func SetupMetricTemplateWebhookWithManager(mgr ctrl.Manager) error {
 
 // +kubebuilder:webhook:path=/mutate-rollout-kayd-dev-v1alpha1-metrictemplate,mutating=true,failurePolicy=fail,sideEffects=None,groups=rollout.kayd.dev,resources=metrictemplates,verbs=create;update,versions=v1alpha1,name=mmetrictemplate-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// MetricTemplateCustomDefaulter sets default interval, failure limit, and HTTP probe settings.
+// MetricTemplateCustomDefaulter sets default Job and HTTP probe settings.
 type MetricTemplateCustomDefaulter struct{}
 
 var _ admission.Defaulter[*rolloutv1alpha1.MetricTemplate] = &MetricTemplateCustomDefaulter{}
 
 // Default mutates a MetricTemplate with standard defaults.
 func (d *MetricTemplateCustomDefaulter) Default(_ context.Context, obj *rolloutv1alpha1.MetricTemplate) error {
-	if obj.Spec.FailureLimit <= 0 {
-		obj.Spec.FailureLimit = defaultMetricFailureLimit
-	}
-	if obj.Spec.Interval == nil {
-		obj.Spec.Interval = &metav1.Duration{Duration: defaultMetricInterval}
-	}
+	// Leave interval and failureLimit unset when omitted so the controller applies its
+	// defaults: 5 seconds, and the CanaryRollout-level failure limit.
 	if obj.Spec.Provider == rolloutv1alpha1.MetricProviderJob && obj.Spec.Job != nil {
 		job := obj.Spec.Job
 		if job.BackoffLimit == nil {
@@ -131,6 +125,13 @@ func (v *MetricTemplateCustomValidator) ValidateDelete(_ context.Context, _ *rol
 func (v *MetricTemplateCustomValidator) validate(obj *rolloutv1alpha1.MetricTemplate) (admission.Warnings, error) {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
+
+	if obj.Spec.Interval != nil && obj.Spec.Interval.Duration <= 0 {
+		allErrs = append(allErrs, field.Invalid(specPath.Child("interval"), obj.Spec.Interval.Duration.String(), "interval must be a positive duration"))
+	}
+	if obj.Spec.FailureLimit < 0 {
+		allErrs = append(allErrs, field.Invalid(specPath.Child("failureLimit"), obj.Spec.FailureLimit, "failureLimit must be >= 1"))
+	}
 
 	switch obj.Spec.Provider {
 	case rolloutv1alpha1.MetricProviderPrometheus:

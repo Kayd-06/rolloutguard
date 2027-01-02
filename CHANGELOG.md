@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- The controller honors `MetricTemplate` `spec.interval` and per-metric `spec.failureLimit` for canary and Blue-Green analysis. Unset fields keep the previous defaults. The admission webhook no longer writes default values for these fields; existing values previously written by the webhook are now honored. See the README for upgrade steps. CRDs add `status.metricAnalysis` and reject non-positive intervals.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

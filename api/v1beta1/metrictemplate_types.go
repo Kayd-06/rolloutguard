@@ -203,11 +203,15 @@ type MetricTemplateSpec struct {
 	// +optional
 	Statistical *StatisticalConfig `json:"statistical,omitempty"`
 
-	// Interval specifies how frequently to evaluate this metric during analysis.
+	// Interval specifies the minimum time between evaluations of this metric during analysis.
+	// Must be a positive duration. When omitted, the controller uses its default of 5 seconds.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="interval must be a positive duration"
 	Interval *metav1.Duration `json:"interval,omitempty"`
 
-	// FailureLimit specifies how many consecutive failures are tolerated before failing the check.
+	// FailureLimit is the number of consecutive failed evaluations of this metric that trigger a rollback.
+	// It overrides the CanaryRollout analysis failureLimit for this metric. When omitted, failures count
+	// toward the CanaryRollout analysis failureLimit. With weighted scoring, it applies only to critical metrics.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	FailureLimit int32 `json:"failureLimit,omitempty"`
